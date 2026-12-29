@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StreamFi Live</string>
+    <string name="channel_live_name">Siaran Langsung &amp; Rekam</string>
+    <string name="channel_live_desc">Menjaga koneksi live streaming dan perekaman tetap aktif di latar belakang</string>
+    <string name="go_live">GO LIVE</string>
+    <string name="stop_live">STOP</string>
+    <string name="rec_start">REC</string>
+    <string name="rec_stop">STOP REC</string>
+    <string name="usb_connected">USB Webcam Terhubung</string>
+    <string name="usb_disconnected">USB Webcam Tidak Terdeteksi</string>
+    <string name="no_destination_enabled">Aktifkan minimal 1 platform (YouTube / Facebook / TikTok) terlebih dahulu.</string>
+</resources>

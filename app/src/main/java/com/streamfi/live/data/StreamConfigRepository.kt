@@ -1,0 +1,328 @@
+package com.streamfi.live.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.streamfi.live.model.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+class StreamConfigRepository(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadDestinations(): List<StreamDestination> {
+        val raw = prefs.getString(KEY_DESTINATIONS, null)
+        if (raw.isNullOrBlank()) {
+            val defaults = defaultDestinations()
+            saveDestinations(defaults)
+            return defaults
+        }
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val platform = runCatching {
+                        PlatformType.valueOf(obj.getString("platform"))
+                    }.getOrDefault(PlatformType.CUSTOM_RTMP)
+                    add(
+                        StreamDestination(
+                            id = obj.getString("id"),
+                            name = obj.getString("name"),
+                            platform = platform,
+                            serverUrl = obj.getString("serverUrl"),
+                            streamKey = obj.optString("streamKey", ""),
+                            enabled = obj.optBoolean("enabled", false)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            defaultDestinations()
+        }
+    }
+
+    fun saveDestinations(list: List<StreamDestination>) {
+        val arr = JSONArray()
+        list.forEach { d ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", d.id)
+                    put("name", d.name)
+                    put("platform", d.platform.name)
+                    put("serverUrl", d.serverUrl)
+                    put("streamKey", d.streamKey)
+                    put("enabled", d.enabled)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_DESTINATIONS, arr.toString()).apply()
+    }
+
+    fun loadVideoConfig(): VideoEncoderConfig {
+        val preset = runCatching {
+            OutputResolutionPreset.valueOf(
+                prefs.getString(KEY_VIDEO_PRESET, OutputResolutionPreset.HD_720P.name)!!
+            )
+        }.getOrDefault(OutputResolutionPreset.HD_720P)
+
+        val codec = runCatching {
+            StreamVideoCodec.valueOf(
+                prefs.getString(KEY_VIDEO_CODEC, StreamVideoCodec.H264.name)!!
+            )
+        }.getOrDefault(StreamVideoCodec.H264)
+
+        val orientation = runCatching {
+            StreamOrientation.valueOf(
+                prefs.getString(KEY_VIDEO_ORIENTATION, StreamOrientation.LANDSCAPE.name)!!
+            )
+        }.getOrDefault(StreamOrientation.LANDSCAPE)
+
+        return VideoEncoderConfig(
+            resolutionPreset = preset,
+            fps = prefs.getInt(KEY_VIDEO_FPS, 30),
+            bitrateKbps = prefs.getInt(KEY_VIDEO_BITRATE, preset.defaultBitrateKbps),
+            iFrameInterval = prefs.getInt(KEY_VIDEO_IFRAME, 2),
+            codec = codec,
+            orientation = orientation,
+            mirrorHorizontal = prefs.getBoolean(KEY_MIRROR_H, false),
+            mirrorVertical = prefs.getBoolean(KEY_MIRROR_V, false),
+            autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
+        )
+    }
+
+    fun saveVideoConfig(config: VideoEncoderConfig) {
+        prefs.edit()
+            .putString(KEY_VIDEO_PRESET, config.resolutionPreset.name)
+            .putInt(KEY_VIDEO_FPS, config.fps)
+            .putInt(KEY_VIDEO_BITRATE, config.bitrateKbps)
+            .putInt(KEY_VIDEO_IFRAME, config.iFrameInterval)
+            .putString(KEY_VIDEO_CODEC, config.codec.name)
+            .putString(KEY_VIDEO_ORIENTATION, config.orientation.name)
+            .putBoolean(KEY_MIRROR_H, config.mirrorHorizontal)
+            .putBoolean(KEY_MIRROR_V, config.mirrorVertical)
+            .putBoolean(KEY_AUTO_RECONNECT, config.autoReconnect)
+            .apply()
+    }
+
+    fun loadAudioConfig(): AudioEncoderConfig {
+        val mode = runCatching {
+            AudioInputMode.valueOf(
+                prefs.getString(KEY_AUDIO_MODE, AudioInputMode.MICROPHONE.name)!!
+            )
+        }.getOrDefault(AudioInputMode.MICROPHONE)
+        return AudioEncoderConfig(
+            inputMode = mode,
+            sampleRate = prefs.getInt(KEY_AUDIO_SAMPLE_RATE, 44100),
+            bitrateKbps = prefs.getInt(KEY_AUDIO_BITRATE, 128),
+            stereo = prefs.getBoolean(KEY_AUDIO_STEREO, true),
+            echoCanceler = prefs.getBoolean(KEY_AUDIO_EC, true),
+            noiseSuppressor = prefs.getBoolean(KEY_AUDIO_NS, true),
+            preferredDeviceId = prefs.getInt(KEY_AUDIO_DEVICE_ID, -1),
+            preferredDeviceName = prefs.getString(KEY_AUDIO_DEVICE_NAME, "Auto (Sistem)") ?: "Auto (Sistem)",
+            gainPercent = prefs.getInt(KEY_AUDIO_GAIN, 100),
+            muted = false
+        )
+    }
+
+    fun saveAudioConfig(config: AudioEncoderConfig) {
+        prefs.edit()
+            .putString(KEY_AUDIO_MODE, config.inputMode.name)
+            .putInt(KEY_AUDIO_SAMPLE_RATE, config.sampleRate)
+            .putInt(KEY_AUDIO_BITRATE, config.bitrateKbps)
+            .putBoolean(KEY_AUDIO_STEREO, config.stereo)
+            .putBoolean(KEY_AUDIO_EC, config.echoCanceler)
+            .putBoolean(KEY_AUDIO_NS, config.noiseSuppressor)
+            .putInt(KEY_AUDIO_DEVICE_ID, config.preferredDeviceId)
+            .putString(KEY_AUDIO_DEVICE_NAME, config.preferredDeviceName)
+            .putInt(KEY_AUDIO_GAIN, config.gainPercent)
+            .apply()
+    }
+
+    fun loadPipConfig(): DualCameraPipConfig {
+        val lens = runCatching {
+            PipCameraLens.valueOf(prefs.getString(KEY_PIP_LENS, PipCameraLens.PHONE_FRONT.name)!!)
+        }.getOrDefault(PipCameraLens.PHONE_FRONT)
+        val pos = runCatching {
+            OverlayPosition.valueOf(prefs.getString(KEY_PIP_POS, OverlayPosition.BOTTOM_RIGHT.name)!!)
+        }.getOrDefault(OverlayPosition.BOTTOM_RIGHT)
+        return DualCameraPipConfig(
+            enabled = prefs.getBoolean(KEY_PIP_ENABLED, false),
+            lens = lens,
+            position = pos,
+            scalePercent = prefs.getInt(KEY_PIP_SCALE, 26)
+        )
+    }
+
+    fun savePipConfig(config: DualCameraPipConfig) {
+        prefs.edit()
+            .putBoolean(KEY_PIP_ENABLED, config.enabled)
+            .putString(KEY_PIP_LENS, config.lens.name)
+            .putString(KEY_PIP_POS, config.position.name)
+            .putInt(KEY_PIP_SCALE, config.scalePercent)
+            .apply()
+    }
+
+    fun loadOAuthConfig(provider: String): OAuthProviderConfig {
+        return OAuthProviderConfig(
+            clientId = prefs.getString("oauth_${provider}_cid", "") ?: "",
+            accessToken = prefs.getString("oauth_${provider}_tok", "") ?: "",
+            refreshToken = prefs.getString("oauth_${provider}_ref", "") ?: "",
+            accountName = prefs.getString("oauth_${provider}_name", "") ?: "",
+            expiresAtMs = prefs.getLong("oauth_${provider}_exp", 0L)
+        )
+    }
+
+    fun saveOAuthConfig(provider: String, config: OAuthProviderConfig) {
+        prefs.edit()
+            .putString("oauth_${provider}_cid", config.clientId)
+            .putString("oauth_${provider}_tok", config.accessToken)
+            .putString("oauth_${provider}_ref", config.refreshToken)
+            .putString("oauth_${provider}_name", config.accountName)
+            .putLong("oauth_${provider}_exp", config.expiresAtMs)
+            .apply()
+    }
+
+    fun loadPreferredUvcResolutionKey(): String? =
+        prefs.getString(KEY_PREFERRED_UVC_RES, null)
+
+    fun savePreferredUvcResolutionKey(key: String) {
+        prefs.edit().putString(KEY_PREFERRED_UVC_RES, key).apply()
+    }
+
+    fun loadOverlayState(): OverlayState {
+        return OverlayState(
+            textOverlay = TextOverlayConfig(
+                enabled = prefs.getBoolean(KEY_OV_TEXT_ON, false),
+                title = prefs.getString(KEY_OV_TEXT_TITLE, "LIVE STREAMING") ?: "LIVE STREAMING",
+                subtitle = prefs.getString(KEY_OV_TEXT_SUB, "StreamFi Live • USB HD") ?: "",
+                position = runCatching {
+                    OverlayPosition.valueOf(
+                        prefs.getString(KEY_OV_TEXT_POS, OverlayPosition.BOTTOM_LEFT.name)!!
+                    )
+                }.getOrDefault(OverlayPosition.BOTTOM_LEFT)
+            ),
+            logoOverlay = LogoOverlayConfig(
+                enabled = prefs.getBoolean(KEY_OV_LOGO_ON, false),
+                imageUri = prefs.getString(KEY_OV_LOGO_URI, null),
+                scalePercent = prefs.getInt(KEY_OV_LOGO_SCALE, 18),
+                position = runCatching {
+                    OverlayPosition.valueOf(
+                        prefs.getString(KEY_OV_LOGO_POS, OverlayPosition.TOP_RIGHT.name)!!
+                    )
+                }.getOrDefault(OverlayPosition.TOP_RIGHT)
+            ),
+            scoreboard = ScoreboardConfig(
+                enabled = prefs.getBoolean(KEY_OV_SCORE_ON, false),
+                matchTitle = prefs.getString(KEY_OV_SCORE_TITLE, "BABAK 1") ?: "BABAK 1",
+                teamAName = prefs.getString(KEY_OV_SCORE_TA, "TIM A") ?: "TIM A",
+                teamBName = prefs.getString(KEY_OV_SCORE_TB, "TIM B") ?: "TIM B",
+                teamAScore = prefs.getInt(KEY_OV_SCORE_SA, 0),
+                teamBScore = prefs.getInt(KEY_OV_SCORE_SB, 0),
+                position = runCatching {
+                    OverlayPosition.valueOf(
+                        prefs.getString(KEY_OV_SCORE_POS, OverlayPosition.TOP_LEFT.name)!!
+                    )
+                }.getOrDefault(OverlayPosition.TOP_LEFT)
+            ),
+            clockOverlay = ClockOverlayConfig(
+                enabled = prefs.getBoolean(KEY_OV_CLOCK_ON, false),
+                showSeconds = true,
+                position = OverlayPosition.TOP_RIGHT
+            )
+        )
+    }
+
+    fun saveOverlayState(state: OverlayState) {
+        prefs.edit()
+            .putBoolean(KEY_OV_TEXT_ON, state.textOverlay.enabled)
+            .putString(KEY_OV_TEXT_TITLE, state.textOverlay.title)
+            .putString(KEY_OV_TEXT_SUB, state.textOverlay.subtitle)
+            .putString(KEY_OV_TEXT_POS, state.textOverlay.position.name)
+            .putBoolean(KEY_OV_LOGO_ON, state.logoOverlay.enabled)
+            .putString(KEY_OV_LOGO_URI, state.logoOverlay.imageUri)
+            .putInt(KEY_OV_LOGO_SCALE, state.logoOverlay.scalePercent)
+            .putString(KEY_OV_LOGO_POS, state.logoOverlay.position.name)
+            .putBoolean(KEY_OV_SCORE_ON, state.scoreboard.enabled)
+            .putString(KEY_OV_SCORE_TITLE, state.scoreboard.matchTitle)
+            .putString(KEY_OV_SCORE_TA, state.scoreboard.teamAName)
+            .putString(KEY_OV_SCORE_TB, state.scoreboard.teamBName)
+            .putInt(KEY_OV_SCORE_SA, state.scoreboard.teamAScore)
+            .putInt(KEY_OV_SCORE_SB, state.scoreboard.teamBScore)
+            .putString(KEY_OV_SCORE_POS, state.scoreboard.position.name)
+            .putBoolean(KEY_OV_CLOCK_ON, state.clockOverlay.enabled)
+            .apply()
+    }
+
+    private fun defaultDestinations(): List<StreamDestination> = listOf(
+        StreamDestination(
+            id = "preset-youtube",
+            name = "YouTube Live",
+            platform = PlatformType.YOUTUBE,
+            serverUrl = PlatformType.YOUTUBE.defaultServerUrl,
+            streamKey = "",
+            enabled = false
+        ),
+        StreamDestination(
+            id = "preset-facebook",
+            name = "Facebook Live",
+            platform = PlatformType.FACEBOOK,
+            serverUrl = PlatformType.FACEBOOK.defaultServerUrl,
+            streamKey = "",
+            enabled = false
+        ),
+        StreamDestination(
+            id = "preset-tiktok",
+            name = "TikTok Live",
+            platform = PlatformType.TIKTOK,
+            serverUrl = PlatformType.TIKTOK.defaultServerUrl,
+            streamKey = "",
+            enabled = false
+        )
+    )
+
+    companion object {
+        private const val PREFS_NAME = "streamfi_live_prefs"
+        private const val KEY_DESTINATIONS = "destinations_json"
+        private const val KEY_VIDEO_PRESET = "video_preset"
+        private const val KEY_VIDEO_FPS = "video_fps"
+        private const val KEY_VIDEO_BITRATE = "video_bitrate"
+        private const val KEY_VIDEO_IFRAME = "video_iframe"
+        private const val KEY_VIDEO_CODEC = "video_codec"
+        private const val KEY_VIDEO_ORIENTATION = "video_orientation"
+        private const val KEY_MIRROR_H = "mirror_h"
+        private const val KEY_MIRROR_V = "mirror_v"
+        private const val KEY_AUTO_RECONNECT = "auto_reconnect"
+        private const val KEY_AUDIO_MODE = "audio_mode"
+        private const val KEY_AUDIO_SAMPLE_RATE = "audio_sr"
+        private const val KEY_AUDIO_BITRATE = "audio_br"
+        private const val KEY_AUDIO_STEREO = "audio_stereo"
+        private const val KEY_AUDIO_EC = "audio_ec"
+        private const val KEY_AUDIO_NS = "audio_ns"
+        private const val KEY_AUDIO_DEVICE_ID = "audio_dev_id"
+        private const val KEY_AUDIO_DEVICE_NAME = "audio_dev_name"
+        private const val KEY_AUDIO_GAIN = "audio_gain"
+        private const val KEY_PIP_ENABLED = "pip_enabled"
+        private const val KEY_PIP_LENS = "pip_lens"
+        private const val KEY_PIP_POS = "pip_pos"
+        private const val KEY_PIP_SCALE = "pip_scale"
+        private const val KEY_PREFERRED_UVC_RES = "preferred_uvc_res"
+        private const val KEY_OV_TEXT_ON = "ov_text_on"
+        private const val KEY_OV_TEXT_TITLE = "ov_text_title"
+        private const val KEY_OV_TEXT_SUB = "ov_text_sub"
+        private const val KEY_OV_TEXT_POS = "ov_text_pos"
+        private const val KEY_OV_LOGO_ON = "ov_logo_on"
+        private const val KEY_OV_LOGO_URI = "ov_logo_uri"
+        private const val KEY_OV_LOGO_SCALE = "ov_logo_scale"
+        private const val KEY_OV_LOGO_POS = "ov_logo_pos"
+        private const val KEY_OV_SCORE_ON = "ov_score_on"
+        private const val KEY_OV_SCORE_TITLE = "ov_score_title"
+        private const val KEY_OV_SCORE_TA = "ov_score_ta"
+        private const val KEY_OV_SCORE_TB = "ov_score_tb"
+        private const val KEY_OV_SCORE_SA = "ov_score_sa"
+        private const val KEY_OV_SCORE_SB = "ov_score_sb"
+        private const val KEY_OV_SCORE_POS = "ov_score_pos"
+        private const val KEY_OV_CLOCK_ON = "ov_clock_on"
+    }
+}

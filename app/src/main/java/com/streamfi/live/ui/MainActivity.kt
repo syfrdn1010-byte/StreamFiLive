@@ -1,0 +1,1471 @@
+package com.streamfi.live.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import com.pedro.common.AudioCodec
+import com.pedro.common.VideoCodec
+import com.pedro.encoder.input.sources.audio.InternalAudioSource
+import com.pedro.encoder.input.sources.audio.MicrophoneSource
+import com.pedro.encoder.input.sources.audio.MixAudioSource
+import com.pedro.encoder.input.sources.video.Camera2Source
+import com.pedro.encoder.input.sources.video.ScreenSource
+import com.pedro.encoder.input.video.CameraHelper
+import com.pedro.library.base.recording.RecordController
+import com.streamfi.live.R
+import com.streamfi.live.auth.LiveOAuthManager
+import com.streamfi.live.data.StreamConfigRepository
+import com.streamfi.live.databinding.ActivityMainBinding
+import com.streamfi.live.model.*
+import com.streamfi.live.streaming.*
+import com.streamfi.live.ui.dialogs.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
+    MultiDestinationStream.DestinationEventListener {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var repository: StreamConfigRepository
+    private lateinit var overlayManager: OverlayRendererManager
+    private lateinit var telemetryMonitor: SystemTelemetryMonitor
+    private lateinit var pipManager: DualCameraPipManager
+    private lateinit var oauthManager: LiveOAuthManager
+
+    private lateinit var uvcSource: CustomUvcVideoSource
+    private lateinit var camera2Source: Camera2Source
+    private lateinit var microphoneSource: MicrophoneSource
+    private lateinit var audioMonitor: AudioMonitorEffect
+
+    private var screenSource: ScreenSource? = null
+    private var mediaProjection: MediaProjection? = null
+    private var stream: MultiDestinationStream? = null
+
+    private var currentCameraSource: CameraSourceType = CameraSourceType.USB_UVC
+    private var videoConfig: VideoEncoderConfig = VideoEncoderConfig()
+    private var audioConfig: AudioEncoderConfig = AudioEncoderConfig()
+    private var overlayState: OverlayState = OverlayState()
+    private var pipConfig: DualCameraPipConfig = DualCameraPipConfig()
+    private var youtubeOAuth: OAuthProviderConfig = OAuthProviderConfig()
+    private var facebookOAuth: OAuthProviderConfig = OAuthProviderConfig()
+    private var destinations: MutableList<StreamDestination> = mutableListOf()
+
+    private var isSurfaceReady = false
+    private var isStreamPrepared = false
+    private var isVideoMuted = false
+    private var isFlashlightOn = false
+
+    private var liveStartTimestampMs: Long = 0L
+    private var recordStartTimestampMs: Long = 0L
+    private var currentFps: Int = 0
+    private var batteryPct: Int = 100
+    private var batteryTempC: Float = 0f
+
+    private val reconnectJobs = ConcurrentHashMap<String, Job>()
+    private var telemetryJob: Job? = null
+    private var vuMeterJob: Job? = null
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val camOk = results[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (camOk && micOk) {
+            initializeStreamingEngine()
+        } else {
+            Toast.makeText(
+                this,
+                "Izin Kamera & Mikrofon diperlukan agar live streaming berjalan.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            activateScreenCapture(result.resultCode, result.data!!)
+        } else {
+            Toast.makeText(this, "Izin Screen Capture dibatalkan", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val logoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            overlayState = overlayState.copy(
+                logoOverlay = overlayState.logoOverlay.copy(
+                    enabled = true,
+                    imageUri = uri.toString()
+                )
+            )
+            repository.saveOverlayState(overlayState)
+            applyOverlaysToGl()
+            Toast.makeText(this, "Logo watermark diterapkan", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level >= 0 && scale > 0) {
+                batteryPct = (level * 100) / scale
+            }
+            val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
+            batteryTempC = tempTenths / 10f
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        hideSystemBars()
+
+        repository = StreamConfigRepository(this)
+        overlayManager = OverlayRendererManager(this)
+        telemetryMonitor = SystemTelemetryMonitor(this)
+        pipManager = DualCameraPipManager(this)
+        oauthManager = LiveOAuthManager(this)
+
+        destinations = repository.loadDestinations().toMutableList()
+        videoConfig = repository.loadVideoConfig()
+        audioConfig = repository.loadAudioConfig()
+        overlayState = repository.loadOverlayState()
+        pipConfig = repository.loadPipConfig()
+        youtubeOAuth = repository.loadOAuthConfig(OAUTH_YOUTUBE)
+        facebookOAuth = repository.loadOAuthConfig(OAUTH_FACEBOOK)
+
+        binding.previewSurface.holder.addCallback(this)
+
+        setupClickListeners()
+        renderPlatformBadges()
+        updateActiveMicLabel()
+        updateQuickScoreboardVisibility()
+
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        checkAndRequestPermissions()
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                if (::uvcSource.isInitialized) {
+                    if (currentCameraSource != CameraSourceType.USB_UVC) {
+                        switchCameraSource(CameraSourceType.USB_UVC)
+                    } else {
+                        uvcSource.refreshDeviceList()
+                    }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                if (uri.scheme == "streamfilive" && uri.host == "oauth") {
+                    handleOAuthCallbackUri(uri)
+                }
+            }
+        }
+    }
+
+    private fun handleOAuthCallbackUri(uri: Uri) {
+        val path = uri.path ?: ""
+        when {
+            path.startsWith("/youtube") -> {
+                Toast.makeText(this, "Menyelesaikan login YouTube...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    val res = oauthManager.handleYouTubeCallback(uri, youtubeOAuth.clientId)
+                    res.onSuccess { updated ->
+                        youtubeOAuth = updated
+                        repository.saveOAuthConfig(OAUTH_YOUTUBE, updated)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "YouTube terhubung: ${updated.accountName}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        openOAuthLoginSheet()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Login YouTube gagal: ${err.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            path.startsWith("/facebook") -> {
+                Toast.makeText(this, "Menyelesaikan login Facebook...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    val res = oauthManager.handleFacebookCallback(uri, facebookOAuth.clientId)
+                    res.onSuccess { updated ->
+                        facebookOAuth = updated
+                        repository.saveOAuthConfig(OAUTH_FACEBOOK, updated)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Facebook terhubung: ${updated.accountName}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        openOAuthLoginSheet()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Login Facebook gagal: ${err.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, binding.root)
+        controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    private fun checkAndRequestPermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+        } else {
+            initializeStreamingEngine()
+        }
+    }
+
+    private fun initializeStreamingEngine() {
+        if (stream != null) return
+
+        uvcSource = CustomUvcVideoSource(
+            preferredResolutionKeyProvider = { repository.loadPreferredUvcResolutionKey() },
+            onResolutionApplied = { opt ->
+                repository.savePreferredUvcResolutionKey(opt.key())
+                runOnUiThread {
+                    updateCameraInputBadge()
+                    Toast.makeText(this, "Resolusi input USB: ${opt.label()}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        camera2Source = Camera2Source(this)
+        audioMonitor = AudioMonitorEffect().apply {
+            setGainPercent(audioConfig.gainPercent)
+            setStereoMode(audioConfig.stereo)
+        }
+        microphoneSource = MicrophoneSource().apply {
+            setAudioEffect(audioMonitor)
+        }
+
+        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val hasUsbDevice = usbManager.deviceList.values.isNotEmpty()
+        currentCameraSource = if (hasUsbDevice) CameraSourceType.USB_UVC else CameraSourceType.PHONE_BACK
+
+        val initialVideoSource = if (currentCameraSource == CameraSourceType.USB_UVC) uvcSource else camera2Source
+        stream = MultiDestinationStream(this, initialVideoSource, microphoneSource, this).apply {
+            setFpsListener { fps -> currentFps = fps }
+        }
+
+        applyPreferredAudioDeviceFromConfig()
+        observeUvcState()
+        prepareEncodersAndStartPreview()
+        startTelemetryLoops()
+    }
+
+    private fun observeUvcState() {
+        lifecycleScope.launch {
+            uvcSource.state.collect { state ->
+                updateCameraInputBadge(state)
+            }
+        }
+    }
+
+    private fun prepareEncodersAndStartPreview() {
+        val s = stream ?: return
+        if (s.isStreaming || s.isRecording) return
+
+        try {
+            if (s.isOnPreview) s.stopPreview()
+
+            val videoCodec = if (videoConfig.codec == StreamVideoCodec.H265) VideoCodec.H265 else VideoCodec.H264
+            s.setVideoCodec(videoCodec)
+            s.setAudioCodec(AudioCodec.AAC)
+
+            val rotation = if (videoConfig.orientation == StreamOrientation.PORTRAIT) 90 else 0
+            val w = videoConfig.resolutionPreset.longEdge
+            val h = videoConfig.resolutionPreset.shortEdge
+
+            audioMonitor.setStereoMode(audioConfig.stereo)
+
+            val videoOk = s.prepareVideo(
+                width = w,
+                height = h,
+                bitrate = videoConfig.bitrateKbps * 1000,
+                fps = videoConfig.fps,
+                iFrameInterval = videoConfig.iFrameInterval,
+                rotation = rotation
+            )
+            val audioOk = s.prepareAudio(
+                sampleRate = audioConfig.sampleRate,
+                isStereo = audioConfig.stereo,
+                bitrate = audioConfig.bitrateKbps * 1000,
+                echoCanceler = audioConfig.echoCanceler,
+                noiseSuppressor = audioConfig.noiseSuppressor
+            )
+
+            isStreamPrepared = videoOk && audioOk
+
+            s.getGlInterface().apply {
+                setIsStreamHorizontalFlip(videoConfig.mirrorHorizontal)
+                setIsPreviewHorizontalFlip(videoConfig.mirrorHorizontal)
+                setIsStreamVerticalFlip(videoConfig.mirrorVertical)
+                setIsPreviewVerticalFlip(videoConfig.mirrorVertical)
+            }
+
+            if (isSurfaceReady && isStreamPrepared) {
+                s.startPreview(binding.previewSurface)
+                applyOverlaysToGl()
+            }
+            updateCameraInputBadge()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error preparing video/audio encoders", e)
+            Toast.makeText(this, "Gagal menyiapkan encoder: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun isPipAllowedForCurrentSource(): Boolean {
+        return currentCameraSource == CameraSourceType.USB_UVC ||
+            currentCameraSource == CameraSourceType.SCREEN_CAPTURE
+    }
+
+    private fun applyOverlaysToGl() {
+        val s = stream ?: return
+        if (!s.isOnPreview && !s.isStreaming) return
+        overlayManager.applyFullState(
+            glInterface = s.getGlInterface(),
+            state = overlayState,
+            pipConfig = pipConfig,
+            pipManager = pipManager,
+            allowPip = isPipAllowedForCurrentSource()
+        )
+    }
+
+    private fun requestScreenCapture() {
+        val projectionMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenCaptureLauncher.launch(projectionMgr.createScreenCaptureIntent())
+    }
+
+    private fun activateScreenCapture(resultCode: Int, data: Intent) {
+        val s = stream ?: return
+        // Android 14+ requires starting MediaProjection foreground service BEFORE calling getMediaProjection
+        LiveStreamService.startOrUpdate(
+            context = this,
+            title = "Screen Capture (Live Game)",
+            text = "Menangkap layar untuk live streaming",
+            mediaProjection = true
+        )
+        lifecycleScope.launch {
+            delay(250L)
+            try {
+                val projectionMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                mediaProjection?.stop()
+                val proj = projectionMgr.getMediaProjection(resultCode, data)
+                mediaProjection = proj
+
+                val sc = ScreenSource(this@MainActivity, proj)
+                screenSource = sc
+                isFlashlightOn = false
+                s.changeVideoSource(sc)
+                currentCameraSource = CameraSourceType.SCREEN_CAPTURE
+
+                // Auto-enable Mix Mic + Game Audio on Android 10+ if user previously chose it
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    audioConfig.inputMode != AudioInputMode.MICROPHONE
+                ) {
+                    applyAudioInputMode(audioConfig.inputMode)
+                }
+
+                applyOverlaysToGl()
+                updateCameraInputBadge()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Screen Capture aktif! Anda dapat membuka game sekarang.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed activating screen capture", e)
+                Toast.makeText(this@MainActivity, "Gagal Screen Capture: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun applyAudioInputMode(mode: AudioInputMode) {
+        val s = stream ?: return
+        try {
+            when (mode) {
+                AudioInputMode.MICROPHONE -> {
+                    s.changeAudioSource(microphoneSource)
+                }
+                AudioInputMode.MIX_MIC_AND_GAME -> {
+                    val proj = mediaProjection
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && proj != null) {
+                        val mix = MixAudioSource(proj)
+                        s.changeAudioSource(mix)
+                    } else {
+                        Toast.makeText(this, "Aktifkan Screen Capture terlebih dahulu", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                AudioInputMode.INTERNAL_GAME_ONLY -> {
+                    val proj = mediaProjection
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && proj != null) {
+                        val internal = InternalAudioSource(proj)
+                        s.changeAudioSource(internal)
+                    } else {
+                        Toast.makeText(this, "Aktifkan Screen Capture terlebih dahulu", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            updateActiveMicLabel()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed switching audio source mode $mode", e)
+            Toast.makeText(this, "Gagal mengganti mode audio: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun switchCameraSource(target: CameraSourceType) {
+        val s = stream ?: return
+        if (target == CameraSourceType.SCREEN_CAPTURE) {
+            requestScreenCapture()
+            return
+        }
+        try {
+            // Stop PiP camera before switching to Phone Camera to prevent Camera2 conflict
+            if (target == CameraSourceType.PHONE_BACK || target == CameraSourceType.PHONE_FRONT) {
+                pipManager.stopCamera()
+            }
+
+            if (currentCameraSource == CameraSourceType.SCREEN_CAPTURE) {
+                // Restore microphone audio if leaving screen capture
+                if (audioConfig.inputMode != AudioInputMode.MICROPHONE) {
+                    audioConfig = audioConfig.copy(inputMode = AudioInputMode.MICROPHONE)
+                    repository.saveAudioConfig(audioConfig)
+                    s.changeAudioSource(microphoneSource)
+                }
+            }
+
+            when (target) {
+                CameraSourceType.USB_UVC -> {
+                    if (currentCameraSource != CameraSourceType.USB_UVC) {
+                        isFlashlightOn = false
+                        s.changeVideoSource(uvcSource)
+                    }
+                    uvcSource.refreshDeviceList()
+                }
+                CameraSourceType.PHONE_BACK -> {
+                    if (currentCameraSource != CameraSourceType.PHONE_BACK &&
+                        currentCameraSource != CameraSourceType.PHONE_FRONT
+                    ) {
+                        s.changeVideoSource(camera2Source)
+                    }
+                    if (camera2Source.getCameraFacing() != CameraHelper.Facing.BACK) {
+                        camera2Source.switchCamera()
+                    }
+                }
+                CameraSourceType.PHONE_FRONT -> {
+                    isFlashlightOn = false
+                    if (currentCameraSource != CameraSourceType.PHONE_BACK &&
+                        currentCameraSource != CameraSourceType.PHONE_FRONT
+                    ) {
+                        s.changeVideoSource(camera2Source)
+                    }
+                    if (camera2Source.getCameraFacing() != CameraHelper.Facing.FRONT) {
+                        camera2Source.switchCamera()
+                    }
+                }
+                CameraSourceType.SCREEN_CAPTURE -> Unit
+            }
+            currentCameraSource = target
+            applyOverlaysToGl()
+            updateCameraInputBadge()
+            updateActiveMicLabel()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed switching camera source to $target", e)
+            Toast.makeText(this, "Gagal pindah kamera: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setupClickListeners() {
+        binding.tvCameraInputBadge.setOnClickListener { openCameraInputSheet() }
+        binding.audioMeterContainer.setOnClickListener { openAudioSheet() }
+        binding.btnDockCamera.setOnClickListener { openCameraInputSheet() }
+        binding.btnDockPlatforms.setOnClickListener { openDestinationsSheet() }
+        binding.btnDockOverlay.setOnClickListener { openOverlaySheet() }
+        binding.btnDockFilter.setOnClickListener { openFilterSheet() }
+        binding.btnDockAudio.setOnClickListener { openAudioSheet() }
+        binding.btnDockSettings.setOnClickListener { openEncoderSettingsSheet() }
+
+        binding.btnGoLive.setOnClickListener { toggleGoLive() }
+        binding.btnRecordToggle.setOnClickListener { toggleLocalRecording() }
+        binding.btnSnapshot.setOnClickListener { captureSnapshot() }
+        binding.btnQuickMicMute.setOnClickListener { toggleMicMute() }
+        binding.btnQuickVideoMute.setOnClickListener { toggleVideoMute() }
+
+        binding.btnQuickTeamAPlus.setOnClickListener { adjustScore(teamA = +1, teamB = 0) }
+        binding.btnQuickTeamAMinus.setOnClickListener { adjustScore(teamA = -1, teamB = 0) }
+        binding.btnQuickTeamBPlus.setOnClickListener { adjustScore(teamA = 0, teamB = +1) }
+        binding.btnQuickTeamBMinus.setOnClickListener { adjustScore(teamA = 0, teamB = -1) }
+        binding.btnQuickTimerToggle.setOnClickListener {
+            val sb = overlayState.scoreboard
+            overlayState = overlayState.copy(
+                scoreboard = sb.copy(timerRunning = !sb.timerRunning)
+            )
+            updateQuickScoreboardTexts()
+        }
+    }
+
+    private fun openCameraInputSheet() {
+        if (!::uvcSource.isInitialized) return
+        CameraInputBottomSheet.show(
+            context = this,
+            currentSource = currentCameraSource,
+            uvcState = uvcSource.state.value,
+            uvcSource = uvcSource,
+            pipConfig = pipConfig,
+            videoConfig = videoConfig,
+            isStreaming = stream?.isStreaming == true,
+            isFlashlightOn = isFlashlightOn,
+            callbacks = object : CameraInputBottomSheet.Callbacks {
+                override fun onSelectCameraSource(source: CameraSourceType) {
+                    switchCameraSource(source)
+                }
+
+                override fun onRefreshUsbDevices() {
+                    if (currentCameraSource != CameraSourceType.USB_UVC) {
+                        switchCameraSource(CameraSourceType.USB_UVC)
+                    } else {
+                        uvcSource.refreshDeviceList()
+                    }
+                }
+
+                override fun onSelectUsbDevice(device: UsbDevice) {
+                    if (currentCameraSource != CameraSourceType.USB_UVC) {
+                        switchCameraSource(CameraSourceType.USB_UVC)
+                    }
+                    uvcSource.selectUsbDevice(device)
+                }
+
+                override fun onSelectUvcResolution(option: UvcResolutionOption) {
+                    if (currentCameraSource != CameraSourceType.USB_UVC) {
+                        switchCameraSource(CameraSourceType.USB_UVC)
+                    }
+                    uvcSource.selectInputResolution(option)
+                }
+
+                override fun onUpdatePipConfig(config: DualCameraPipConfig) {
+                    pipConfig = config
+                    repository.savePipConfig(config)
+                    applyOverlaysToGl()
+                    updateCameraInputBadge()
+                }
+
+                override fun onChangeOrientation(orientation: StreamOrientation) {
+                    videoConfig = videoConfig.copy(orientation = orientation)
+                    repository.saveVideoConfig(videoConfig)
+                    prepareEncodersAndStartPreview()
+                }
+
+                override fun onChangeMirror(horizontal: Boolean, vertical: Boolean) {
+                    videoConfig = videoConfig.copy(
+                        mirrorHorizontal = horizontal,
+                        mirrorVertical = vertical
+                    )
+                    repository.saveVideoConfig(videoConfig)
+                    stream?.getGlInterface()?.apply {
+                        setIsStreamHorizontalFlip(horizontal)
+                        setIsPreviewHorizontalFlip(horizontal)
+                        setIsStreamVerticalFlip(vertical)
+                        setIsPreviewVerticalFlip(vertical)
+                    }
+                }
+
+                override fun onToggleFlashlight(enabled: Boolean) {
+                    runCatching {
+                        if (enabled) camera2Source.enableLantern() else camera2Source.disableLantern()
+                        isFlashlightOn = enabled
+                    }
+                }
+            }
+        )
+    }
+
+    private fun openDestinationsSheet() {
+        DestinationsBottomSheet.show(
+            context = this,
+            destinations = destinations,
+            youtubeAccountName = youtubeOAuth.accountName,
+            facebookAccountName = facebookOAuth.accountName,
+            callbacks = object : DestinationsBottomSheet.Callbacks {
+                override fun onToggleDestination(id: String, enabled: Boolean) {
+                    val idx = destinations.indexOfFirst { it.id == id }
+                    if (idx < 0) return
+                    val updated = destinations[idx].copy(enabled = enabled)
+                    destinations[idx] = updated
+                    repository.saveDestinations(destinations)
+                    renderPlatformBadges()
+
+                    val s = stream
+                    if (s != null && s.isStreaming) {
+                        if (enabled) {
+                            s.startDestination(updated)
+                        } else {
+                            reconnectJobs.remove(id)?.cancel()
+                            s.stopDestination(id)
+                            updateLiveUiState()
+                        }
+                    }
+                }
+
+                override fun onSaveDestination(destination: StreamDestination) {
+                    val idx = destinations.indexOfFirst { it.id == destination.id }
+                    if (idx >= 0) {
+                        destinations[idx] = destination
+                    } else {
+                        destinations.add(destination)
+                    }
+                    repository.saveDestinations(destinations)
+                    renderPlatformBadges()
+                    Toast.makeText(this@MainActivity, "${destination.name} disimpan", Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onDeleteDestination(id: String) {
+                    reconnectJobs.remove(id)?.cancel()
+                    stream?.stopDestination(id)
+                    destinations.removeAll { it.id == id }
+                    repository.saveDestinations(destinations)
+                    renderPlatformBadges()
+                    updateLiveUiState()
+                }
+
+                override fun onOpenOAuthLogin() {
+                    openOAuthLoginSheet()
+                }
+            }
+        )
+    }
+
+    private fun openOAuthLoginSheet() {
+        OAuthLoginBottomSheet.show(
+            context = this,
+            youtubeAuth = youtubeOAuth,
+            facebookAuth = facebookOAuth,
+            callbacks = object : OAuthLoginBottomSheet.Callbacks {
+                override fun onStartYouTubeLogin(clientId: String) {
+                    youtubeOAuth = youtubeOAuth.copy(clientId = clientId)
+                    repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
+                    oauthManager.launchYouTubeOAuth(clientId)
+                }
+
+                override fun onCreateYouTubeLive(title: String, privacy: String) {
+                    Toast.makeText(this@MainActivity, "Membuat broadcast YouTube Live...", Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch {
+                        val res = oauthManager.createOrFetchYouTubeLiveStream(youtubeOAuth, title, privacy)
+                        res.onSuccess { created ->
+                            upsertPlatformDestination(
+                                platform = PlatformType.YOUTUBE,
+                                name = "YouTube: ${created.broadcastTitle.take(22)}",
+                                serverUrl = created.serverUrl,
+                                streamKey = created.streamKey
+                            )
+                            Toast.makeText(
+                                this@MainActivity,
+                                "YouTube Live siap! Stream Key otomatis terisi.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Gagal membuat YouTube Live: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+
+                override fun onLogoutYouTube() {
+                    youtubeOAuth = OAuthProviderConfig(clientId = youtubeOAuth.clientId)
+                    repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
+                    Toast.makeText(this@MainActivity, "Logout YouTube selesai", Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onStartFacebookLogin(appId: String) {
+                    facebookOAuth = facebookOAuth.copy(clientId = appId)
+                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
+                    oauthManager.launchFacebookOAuth(appId)
+                }
+
+                override fun onCreateFacebookLive(title: String) {
+                    Toast.makeText(this@MainActivity, "Membuat siaran Facebook Live...", Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch {
+                        val res = oauthManager.createFacebookLiveVideo(facebookOAuth, title)
+                        res.onSuccess { created ->
+                            upsertPlatformDestination(
+                                platform = PlatformType.FACEBOOK,
+                                name = "Facebook: ${created.broadcastTitle.take(22)}",
+                                serverUrl = created.serverUrl,
+                                streamKey = created.streamKey
+                            )
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Facebook Live siap! RTMPS Stream Key otomatis terisi.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Gagal membuat Facebook Live: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+
+                override fun onLogoutFacebook() {
+                    facebookOAuth = OAuthProviderConfig(clientId = facebookOAuth.clientId)
+                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
+                    Toast.makeText(this@MainActivity, "Logout Facebook selesai", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    private fun upsertPlatformDestination(
+        platform: PlatformType,
+        name: String,
+        serverUrl: String,
+        streamKey: String
+    ) {
+        val idx = destinations.indexOfFirst { it.platform == platform }
+        if (idx >= 0) {
+            destinations[idx] = destinations[idx].copy(
+                name = name,
+                serverUrl = serverUrl,
+                streamKey = streamKey,
+                enabled = true
+            )
+        } else {
+            destinations.add(
+                StreamDestination(
+                    name = name,
+                    platform = platform,
+                    serverUrl = serverUrl,
+                    streamKey = streamKey,
+                    enabled = true
+                )
+            )
+        }
+        repository.saveDestinations(destinations)
+        renderPlatformBadges()
+    }
+
+    private fun openOverlaySheet() {
+        OverlayBottomSheet.show(
+            context = this,
+            initialState = overlayState,
+            callbacks = object : OverlayBottomSheet.Callbacks {
+                override fun onUpdateOverlayState(newState: OverlayState) {
+                    overlayState = newState
+                    repository.saveOverlayState(newState)
+                    applyOverlaysToGl()
+                    updateQuickScoreboardVisibility()
+                    updateQuickScoreboardTexts()
+                }
+
+                override fun onPickLogoFromGallery() {
+                    logoPickerLauncher.launch(arrayOf("image/*"))
+                }
+
+                override fun onResetScoreboardTimer() {
+                    updateQuickScoreboardTexts()
+                }
+            }
+        )
+    }
+
+    private fun openFilterSheet() {
+        FilterBottomSheet.show(
+            context = this,
+            currentPreset = overlayState.filterPreset
+        ) { preset ->
+            overlayState = overlayState.copy(filterPreset = preset)
+            applyOverlaysToGl()
+            Toast.makeText(this, "Filter: ${preset.label}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openAudioSheet() {
+        AudioBottomSheet.show(
+            context = this,
+            initialConfig = audioConfig,
+            isStreaming = stream?.isStreaming == true,
+            hasMediaProjection = mediaProjection != null,
+            callbacks = object : AudioBottomSheet.Callbacks {
+                override fun onUpdateAudioConfig(config: AudioEncoderConfig, requiresRestart: Boolean) {
+                    audioConfig = config
+                    repository.saveAudioConfig(config)
+                    audioMonitor.setStereoMode(config.stereo)
+                    updateActiveMicLabel()
+                    if (requiresRestart && stream?.isStreaming != true) {
+                        prepareEncodersAndStartPreview()
+                    }
+                }
+
+                override fun onSelectAudioDevice(device: AudioDeviceInfo?, label: String) {
+                    if (::microphoneSource.isInitialized) {
+                        microphoneSource.setPreferredDevice(device)
+                    }
+                    audioConfig = audioConfig.copy(
+                        preferredDeviceId = device?.id ?: -1,
+                        preferredDeviceName = label
+                    )
+                    repository.saveAudioConfig(audioConfig)
+                    updateActiveMicLabel()
+                }
+
+                override fun onSelectAudioInputMode(mode: AudioInputMode) {
+                    audioConfig = audioConfig.copy(inputMode = mode)
+                    repository.saveAudioConfig(audioConfig)
+                    applyAudioInputMode(mode)
+                }
+
+                override fun onGainChanged(gainPercent: Int) {
+                    if (::audioMonitor.isInitialized) {
+                        audioMonitor.setGainPercent(gainPercent)
+                    }
+                }
+            }
+        )
+    }
+
+    private fun openEncoderSettingsSheet() {
+        EncoderSettingsBottomSheet.show(
+            context = this,
+            initialConfig = videoConfig,
+            isStreaming = stream?.isStreaming == true,
+            callbacks = object : EncoderSettingsBottomSheet.Callbacks {
+                override fun onUpdateVideoConfig(config: VideoEncoderConfig, requiresPrepare: Boolean) {
+                    videoConfig = config
+                    repository.saveVideoConfig(config)
+                    if (requiresPrepare && stream?.isStreaming != true) {
+                        prepareEncodersAndStartPreview()
+                    }
+                }
+
+                override fun onBitrateChangedLive(bitrateKbps: Int) {
+                    val s = stream ?: return
+                    if (s.isStreaming) {
+                        runCatching { s.setVideoBitrateOnFly(bitrateKbps * 1000) }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun toggleGoLive() {
+        val s = stream ?: return
+        if (s.isStreaming || s.hasActiveDestinations()) {
+            stopAllLiveStreams()
+            return
+        }
+
+        val enabledList = destinations.filter { it.enabled && it.buildEndpointUrl().isNotBlank() }
+        if (enabledList.isEmpty()) {
+            Toast.makeText(this, getString(R.string.no_destination_enabled), Toast.LENGTH_LONG).show()
+            openDestinationsSheet()
+            return
+        }
+
+        if (!isStreamPrepared) {
+            prepareEncodersAndStartPreview()
+        }
+
+        liveStartTimestampMs = System.currentTimeMillis()
+        enabledList.forEach { dest ->
+            s.startDestination(dest)
+        }
+        val names = enabledList.joinToString(" + ") { it.platform.shortCode }
+        LiveStreamService.startOrUpdate(
+            context = this,
+            title = "LIVE: $names",
+            text = "Streaming ${videoConfig.resolutionPreset.label} @ ${videoConfig.fps}fps",
+            mediaProjection = currentCameraSource == CameraSourceType.SCREEN_CAPTURE
+        )
+        updateLiveUiState()
+    }
+
+    private fun stopAllLiveStreams() {
+        reconnectJobs.values.forEach { it.cancel() }
+        reconnectJobs.clear()
+        stream?.stopAllDestinations()
+        liveStartTimestampMs = 0L
+        destinations.indices.forEach { i ->
+            destinations[i] = destinations[i].copy(
+                state = ConnectionState.IDLE,
+                bitrateBps = 0L,
+                reconnectAttempt = 0
+            )
+        }
+        if (stream?.isRecording != true && currentCameraSource != CameraSourceType.SCREEN_CAPTURE) {
+            LiveStreamService.stop(this)
+        }
+        renderPlatformBadges()
+        updateLiveUiState()
+        Toast.makeText(this, "Siaran langsung dihentikan", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleLocalRecording() {
+        val s = stream ?: return
+        if (s.isRecording) {
+            s.stopRecord()
+            recordStartTimestampMs = 0L
+            binding.tvRecBadge.visibility = View.GONE
+            binding.btnRecordToggle.setColorFilter(ContextCompat.getColor(this, R.color.white))
+            if (!s.isStreaming && currentCameraSource != CameraSourceType.SCREEN_CAPTURE) {
+                LiveStreamService.stop(this)
+            }
+            Toast.makeText(this, "Rekaman MP4 disimpan ke Movies/StreamFiLive", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (!isStreamPrepared) {
+            prepareEncodersAndStartPreview()
+        }
+
+        try {
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "StreamFiLive"
+            ).apply { if (!exists()) mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val outFile = File(dir, "StreamFi_$stamp.mp4")
+
+            s.startRecord(outFile.absolutePath) { status ->
+                runOnUiThread {
+                    when (status) {
+                        RecordController.Status.STARTED, RecordController.Status.RECORDING -> {
+                            recordStartTimestampMs = System.currentTimeMillis()
+                            binding.tvRecBadge.visibility = View.VISIBLE
+                            binding.btnRecordToggle.setColorFilter(
+                                ContextCompat.getColor(this, R.color.accent_live)
+                            )
+                            if (!s.isStreaming) {
+                                LiveStreamService.startOrUpdate(
+                                    context = this,
+                                    title = "Merekam MP4",
+                                    text = outFile.name,
+                                    mediaProjection = currentCameraSource == CameraSourceType.SCREEN_CAPTURE
+                                )
+                            }
+                        }
+                        RecordController.Status.STOPPED -> {
+                            binding.tvRecBadge.visibility = View.GONE
+                            binding.btnRecordToggle.setColorFilter(
+                                ContextCompat.getColor(this, R.color.white)
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed starting local MP4 recording", e)
+            Toast.makeText(this, "Gagal merekam: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun captureSnapshot() {
+        val s = stream ?: return
+        if (!s.isOnPreview && !s.isStreaming) return
+        s.getGlInterface().takePhoto { bitmap ->
+            if (bitmap != null) {
+                saveBitmapToGallery(bitmap)
+            }
+        }
+    }
+
+    private fun saveBitmapToGallery(bitmap: Bitmap) {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "StreamFi_Snap_$stamp.jpg"
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StreamFiLive")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                runOnUiThread {
+                    Toast.makeText(this, "Snapshot tersimpan: $name", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Snapshot save error", e)
+        }
+    }
+
+    private fun toggleMicMute() {
+        if (!::microphoneSource.isInitialized) return
+        val muted = !microphoneSource.isMuted()
+        if (muted) microphoneSource.mute() else microphoneSource.unMute()
+        audioConfig = audioConfig.copy(muted = muted)
+        binding.btnQuickMicMute.setImageResource(if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic)
+        Toast.makeText(this, if (muted) "Mikrofon Dimute" else "Mikrofon Aktif", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleVideoMute() {
+        val s = stream ?: return
+        isVideoMuted = !isVideoMuted
+        if (isVideoMuted) s.getGlInterface().muteVideo() else s.getGlInterface().unMuteVideo()
+        binding.btnQuickVideoMute.setImageResource(
+            if (isVideoMuted) R.drawable.ic_videocam_off else R.drawable.ic_videocam
+        )
+        Toast.makeText(
+            this,
+            if (isVideoMuted) "Mode Privasi: Video Disembunyikan" else "Video Kembali Aktif",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun adjustScore(teamA: Int, teamB: Int) {
+        val sb = overlayState.scoreboard
+        val updated = sb.copy(
+            teamAScore = (sb.teamAScore + teamA).coerceAtLeast(0),
+            teamBScore = (sb.teamBScore + teamB).coerceAtLeast(0)
+        )
+        overlayState = overlayState.copy(scoreboard = updated)
+        repository.saveOverlayState(overlayState)
+        overlayManager.refreshScoreboardOnly(updated)
+        updateQuickScoreboardTexts()
+    }
+
+    private fun updateQuickScoreboardVisibility() {
+        binding.quickScoreboardBar.visibility =
+            if (overlayState.scoreboard.enabled) View.VISIBLE else View.GONE
+        updateQuickScoreboardTexts()
+    }
+
+    private fun updateQuickScoreboardTexts() {
+        val sb = overlayState.scoreboard
+        binding.btnQuickTeamAPlus.text = "${sb.teamAName.take(6)} +1"
+        binding.btnQuickTeamBPlus.text = "${sb.teamBName.take(6)} +1"
+        binding.tvQuickScore.text = "${sb.teamAScore} - ${sb.teamBScore}"
+        val mins = sb.timerSeconds / 60
+        val secs = sb.timerSeconds % 60
+        val icon = if (sb.timerRunning) "⏸" else "▶"
+        binding.btnQuickTimerToggle.text = String.format(Locale.US, "%s %02d:%02d", icon, mins, secs)
+    }
+
+    private fun updateActiveMicLabel() {
+        val modeTag = when (audioConfig.inputMode) {
+            AudioInputMode.MICROPHONE -> audioConfig.preferredDeviceName.take(20)
+            AudioInputMode.MIX_MIC_AND_GAME -> "Mix Mic + Game"
+            AudioInputMode.INTERNAL_GAME_ONLY -> "Game Audio"
+        }
+        val ch = if (audioConfig.stereo) "L/R" else "MONO"
+        binding.tvActiveMicLabel.text = "MIC [$ch]: $modeTag ▾"
+    }
+
+    private fun applyPreferredAudioDeviceFromConfig() {
+        if (audioConfig.preferredDeviceId == -1) return
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val match = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .firstOrNull { it.id == audioConfig.preferredDeviceId }
+        microphoneSource.setPreferredDevice(match)
+    }
+
+    override fun onDestinationStateChanged(
+        destinationId: String,
+        state: ConnectionState,
+        error: String?
+    ) {
+        runOnUiThread {
+            val idx = destinations.indexOfFirst { it.id == destinationId }
+            if (idx >= 0) {
+                val prev = destinations[idx]
+                destinations[idx] = prev.copy(
+                    state = state,
+                    lastError = error,
+                    reconnectAttempt = if (state == ConnectionState.LIVE) 0 else prev.reconnectAttempt
+                )
+            }
+            renderPlatformBadges()
+            updateLiveUiState()
+
+            if (state == ConnectionState.ERROR) {
+                val dest = destinations.firstOrNull { it.id == destinationId }
+                if (dest != null && dest.enabled && videoConfig.autoReconnect &&
+                    dest.reconnectAttempt < 5 && liveStartTimestampMs > 0L
+                ) {
+                    scheduleReconnect(dest)
+                } else if (dest != null) {
+                    Toast.makeText(
+                        this,
+                        "${dest.name} gagal: ${error ?: "Koneksi putus"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    override fun onDestinationBitrate(destinationId: String, bitrateBps: Long) {
+        val idx = destinations.indexOfFirst { it.id == destinationId }
+        if (idx >= 0) {
+            destinations[idx] = destinations[idx].copy(bitrateBps = bitrateBps)
+        }
+    }
+
+    private fun scheduleReconnect(dest: StreamDestination) {
+        reconnectJobs.remove(dest.id)?.cancel()
+        val attempt = dest.reconnectAttempt + 1
+        val idx = destinations.indexOfFirst { it.id == dest.id }
+        if (idx >= 0) {
+            destinations[idx] = dest.copy(
+                state = ConnectionState.RECONNECTING,
+                reconnectAttempt = attempt
+            )
+            renderPlatformBadges()
+        }
+        reconnectJobs[dest.id] = lifecycleScope.launch {
+            delay(4000L)
+            val latest = destinations.firstOrNull { it.id == dest.id } ?: return@launch
+            if (latest.enabled && liveStartTimestampMs > 0L) {
+                stream?.startDestination(latest)
+            }
+        }
+    }
+
+    private fun updateCameraInputBadge(
+        uvcState: UvcCameraState? = if (::uvcSource.isInitialized) uvcSource.state.value else null
+    ) {
+        val pipSuffix = if (pipConfig.enabled && isPipAllowedForCurrentSource()) " + PiP" else ""
+        val label = when (currentCameraSource) {
+            CameraSourceType.USB_UVC -> {
+                val res = uvcState?.activeResolution
+                when {
+                    res != null -> "USB • ${res.width}x${res.height}@${res.fps} ${res.formatLabel}$pipSuffix ▾"
+                    uvcState?.isCameraOpen == true -> "USB Webcam Aktif$pipSuffix ▾"
+                    else -> "USB: Colok OTG (Tap)$pipSuffix ▾"
+                }
+            }
+            CameraSourceType.PHONE_BACK -> "HP Belakang • ${videoConfig.resolutionPreset.label} ▾"
+            CameraSourceType.PHONE_FRONT -> "HP Depan • ${videoConfig.resolutionPreset.label} ▾"
+            CameraSourceType.SCREEN_CAPTURE -> "Screen Game • ${videoConfig.resolutionPreset.label}$pipSuffix ▾"
+        }
+        binding.tvCameraInputBadge.text = label
+    }
+
+    private fun renderPlatformBadges() {
+        val container = binding.platformBadgesContainer
+        container.removeAllViews()
+        val enabled = destinations.filter { it.enabled }
+        if (enabled.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = "+ Pilih Platform"
+                textSize = 11f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_hud_pill)
+                setPadding(20, 8, 20, 8)
+                setOnClickListener { openDestinationsSheet() }
+            })
+            return
+        }
+        enabled.forEach { d ->
+            val dotPrefix = when (d.state) {
+                ConnectionState.LIVE -> "● "
+                ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> "◌ "
+                ConnectionState.ERROR -> "✕ "
+                ConnectionState.IDLE -> ""
+            }
+            val tv = TextView(this).apply {
+                text = "$dotPrefix${d.platform.shortCode}"
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.white))
+                background = GradientDrawable().apply {
+                    cornerRadius = 18f
+                    setColor(
+                        when (d.state) {
+                            ConnectionState.LIVE -> d.platform.badgeColor
+                            ConnectionState.ERROR -> 0x99EF4444.toInt()
+                            else -> 0xAA1E293B.toInt()
+                        }
+                    )
+                    setStroke(2, d.platform.badgeColor)
+                }
+                setPadding(18, 8, 18, 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 8 }
+                setOnClickListener { openDestinationsSheet() }
+            }
+            container.addView(tv)
+        }
+    }
+
+    private fun updateLiveUiState() {
+        val liveCount = destinations.count { it.state == ConnectionState.LIVE }
+        val active = stream?.isStreaming == true || stream?.hasActiveDestinations() == true
+
+        if (active) {
+            binding.btnGoLive.text = getString(R.string.stop_live)
+            binding.btnGoLive.setBackgroundResource(R.drawable.bg_stop_live_btn)
+            val elapsedSec = if (liveStartTimestampMs > 0L) {
+                (System.currentTimeMillis() - liveStartTimestampMs) / 1000L
+            } else 0L
+            binding.tvLiveStatus.text = if (liveCount > 0) {
+                "LIVE ${formatHms(elapsedSec)}"
+            } else {
+                "CONNECTING..."
+            }
+            binding.liveDot.visibility = View.VISIBLE
+        } else {
+            binding.btnGoLive.text = getString(R.string.go_live)
+            binding.btnGoLive.setBackgroundResource(R.drawable.bg_go_live_btn)
+            binding.tvLiveStatus.text = "STANDBY"
+            binding.liveDot.visibility = View.INVISIBLE
+        }
+    }
+
+    private fun startTelemetryLoops() {
+        telemetryJob?.cancel()
+        telemetryJob = lifecycleScope.launch {
+            while (isActive) {
+                updateLiveUiState()
+                if (stream?.isRecording == true && recordStartTimestampMs > 0L) {
+                    val recSec = (System.currentTimeMillis() - recordStartTimestampMs) / 1000L
+                    binding.tvRecBadge.text = "● REC ${formatMs(recSec)}"
+                }
+
+                // Stream FPS & Upload Bitrate
+                val totalBps = destinations.filter { it.state == ConnectionState.LIVE }
+                    .sumOf { it.bitrateBps }
+                val bitrateStr = when {
+                    totalBps >= 1_000_000L -> String.format(Locale.US, "%.1f Mbps", totalBps / 1_000_000.0)
+                    else -> "${totalBps / 1000L} kbps"
+                }
+                binding.tvTelemetry.text = String.format(Locale.US, "%d FPS • %s", currentFps, bitrateStr)
+
+                // Hardware Telemetry: CPU%, RAM%, GPU%, Device Temp °C, Battery%
+                val stats = telemetryMonitor.sample(
+                    batteryPct = batteryPct,
+                    batteryTempC = batteryTempC,
+                    activeFps = if (currentFps > 0) currentFps else videoConfig.fps,
+                    outputPixels = videoConfig.width * videoConfig.height,
+                    activeFilterCount = overlayManager.getActiveFilterCount(),
+                    isPipActive = pipConfig.enabled && isPipAllowedForCurrentSource()
+                )
+                renderHardwareStats(stats)
+
+                // Scoreboard match timer & Live clock overlay tick
+                if (overlayState.scoreboard.enabled && overlayState.scoreboard.timerRunning) {
+                    val nextSb = overlayState.scoreboard.copy(
+                        timerSeconds = overlayState.scoreboard.timerSeconds + 1
+                    )
+                    overlayState = overlayState.copy(scoreboard = nextSb)
+                    overlayManager.refreshScoreboardOnly(nextSb)
+                    updateQuickScoreboardTexts()
+                }
+                if (overlayState.clockOverlay.enabled) {
+                    overlayManager.refreshClockOnly(overlayState.clockOverlay)
+                }
+
+                delay(1000L)
+            }
+        }
+
+        // Fast 20Hz Stereo L/R Camera Audio Level Meter Loop
+        vuMeterJob?.cancel()
+        vuMeterJob = lifecycleScope.launch {
+            while (isActive) {
+                val muted = ::microphoneSource.isInitialized && microphoneSource.isMuted()
+                val levels = if (::audioMonitor.isInitialized) {
+                    audioMonitor.getStereoLevels()
+                } else {
+                    StereoAudioLevels()
+                }
+                binding.stereoVuMeter.updateLevels(levels, muted)
+                delay(50L)
+            }
+        }
+    }
+
+    private fun renderHardwareStats(stats: SystemTelemetry) {
+        binding.tvCpuStat.text = "CPU ${stats.cpuPercent}%"
+        binding.tvCpuStat.setTextColor(loadColor(stats.cpuPercent))
+
+        binding.tvRamStat.text = String.format(Locale.US, "RAM %d%%", stats.ramPercent)
+        binding.tvRamStat.setTextColor(loadColor(stats.ramPercent))
+
+        val gpuPrefix = if (stats.gpuEstimated) "GPU ~" else "GPU "
+        binding.tvGpuStat.text = "$gpuPrefix${stats.gpuPercent}%"
+        binding.tvGpuStat.setTextColor(loadColor(stats.gpuPercent))
+
+        val displayTemp = stats.cpuTempC ?: stats.batteryTempC
+        binding.tvTempStat.text = String.format(Locale.US, "SUHU %.1f°C", displayTemp)
+        val tempColor = when {
+            displayTemp >= 44f -> R.color.accent_live
+            displayTemp >= 39f -> R.color.accent_warning
+            else -> R.color.accent_success
+        }
+        binding.tvTempStat.setTextColor(ContextCompat.getColor(this, tempColor))
+
+        binding.tvBattStat.text = "BAT ${stats.batteryPercent}%"
+    }
+
+    private fun loadColor(percent: Int): Int {
+        val res = when {
+            percent >= 85 -> R.color.accent_live
+            percent >= 65 -> R.color.accent_warning
+            else -> R.color.text_primary
+        }
+        return ContextCompat.getColor(this, res)
+    }
+
+    private fun formatHms(seconds: Long): String {
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = seconds % 60
+        return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+    }
+
+    private fun formatMs(seconds: Long): String {
+        val m = seconds / 60
+        val s = seconds % 60
+        return String.format(Locale.US, "%02d:%02d", m, s)
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        isSurfaceReady = true
+        val s = stream ?: return
+        if (!isStreamPrepared) {
+            prepareEncodersAndStartPreview()
+        } else if (!s.isOnPreview) {
+            s.startPreview(binding.previewSurface)
+            applyOverlaysToGl()
+        }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        stream?.getGlInterface()?.setPreviewResolution(width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        isSurfaceReady = false
+        val s = stream ?: return
+        if (s.isOnPreview && !s.isStreaming && !s.isRecording &&
+            currentCameraSource != CameraSourceType.SCREEN_CAPTURE
+        ) {
+            s.stopPreview()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        telemetryJob?.cancel()
+        vuMeterJob?.cancel()
+        reconnectJobs.values.forEach { it.cancel() }
+        runCatching { unregisterReceiver(batteryReceiver) }
+        pipManager.release()
+        runCatching { mediaProjection?.stop() }
+        stream?.let { s ->
+            if (s.isRecording) runCatching { s.stopRecord() }
+            if (s.isStreaming) runCatching { s.stopAllDestinations() }
+            if (s.isOnPreview) runCatching { s.stopPreview() }
+            runCatching { s.release() }
+        }
+        LiveStreamService.stop(this)
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
+        private const val OAUTH_YOUTUBE = "youtube"
+        private const val OAUTH_FACEBOOK = "facebook"
+    }
+}

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="studio_bg">#0B0E14</color>
+    <color name="studio_surface">#141923</color>
+    <color name="studio_surface_elevated">#1E2636</color>
+    <color name="studio_hud_bg">#CC0E131D</color>
+    <color name="studio_card_stroke">#2C364B</color>
+
+    <color name="accent_live">#FF2D55</color>
+    <color name="accent_live_dark">#C81D40</color>
+    <color name="accent_usb">#00D4FF</color>
+    <color name="accent_primary">#3B82F6</color>
+    <color name="accent_success">#10B981</color>
+    <color name="accent_warning">#F59E0B</color>
+
+    <color name="platform_youtube">#FF0000</color>
+    <color name="platform_facebook">#1877F2</color>
+    <color name="platform_tiktok">#EE1D52</color>
+    <color name="platform_custom">#8B5CF6</color>
+    <color name="platform_srt">#06B6D4</color>
+
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+</resources>
