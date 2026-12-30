@@ -75,6 +75,9 @@ dependencies {
     // UVCAndroid: Full USB Webcam / HDMI Capture Card (UVC) support with resolution & hardware control APIs
     implementation("com.herohan:UVCAndroid:1.0.13")
 
+    // Google Play Services Auth: Native Android Google Account Picker & OAuth AuthorizationClient (No browser!)
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
+
     // Unit tests
     testImplementation("junit:junit:4.13.2")
 }

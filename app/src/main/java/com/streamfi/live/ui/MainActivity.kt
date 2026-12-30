@@ -31,6 +31,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -39,6 +40,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
 import com.pedro.common.AudioCodec
 import com.pedro.common.VideoCodec
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
@@ -162,6 +167,27 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     Toast.LENGTH_LONG
                 ).show()
             }
+        }
+    }
+
+    private val googleNativeAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        if (activityResult.resultCode != Activity.RESULT_OK || activityResult.data == null) {
+            Toast.makeText(this, "Login Google dibatalkan", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        try {
+            val authResult = Identity.getAuthorizationClient(this)
+                .getAuthorizationResultFromIntent(activityResult.data)
+            handleNativeGoogleAccessToken(authResult.accessToken)
+        } catch (e: ApiException) {
+            Log.e(TAG, "Google native authorization failed (code=${e.statusCode})", e)
+            Toast.makeText(
+                this,
+                "Login Google gagal (kode ${e.statusCode}): pastikan Package & SHA-1 cocok di Google Cloud Console",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -790,6 +816,68 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         )
     }
 
+    private fun startNativeGoogleYouTubeLogin() {
+        val requestedScopes = listOf(
+            Scope("https://www.googleapis.com/auth/youtube"),
+            Scope("https://www.googleapis.com/auth/youtube.force-ssl")
+        )
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(requestedScopes)
+            .build()
+
+        Toast.makeText(this, "Membuka pemilih akun Google...", Toast.LENGTH_SHORT).show()
+        Identity.getAuthorizationClient(this)
+            .authorize(request)
+            .addOnSuccessListener { authResult ->
+                if (authResult.hasResolution()) {
+                    val pendingIntent = authResult.pendingIntent
+                    if (pendingIntent != null) {
+                        val intentSenderReq = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                        googleNativeAuthLauncher.launch(intentSenderReq)
+                    } else {
+                        Toast.makeText(this, "Gagal membuka dialog akun Google", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    handleNativeGoogleAccessToken(authResult.accessToken)
+                }
+            }
+            .addOnFailureListener { err ->
+                Log.e(TAG, "Identity.getAuthorizationClient failed", err)
+                Toast.makeText(
+                    this,
+                    "Google Account Picker gagal: ${err.message}. Pastikan Android OAuth Client (com.streamfi.live + SHA-1) sudah terdaftar di Google Cloud Console.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+    }
+
+    private fun handleNativeGoogleAccessToken(accessToken: String?) {
+        if (accessToken.isNullOrBlank()) {
+            Toast.makeText(this, "Token akses Google kosong", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Memverifikasi channel YouTube...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = oauthManager.completeYouTubeLoginWithToken(accessToken, youtubeOAuth.clientId)
+            res.onSuccess { updated ->
+                youtubeOAuth = updated
+                repository.saveOAuthConfig(OAUTH_YOUTUBE, updated)
+                Toast.makeText(
+                    this@MainActivity,
+                    "YouTube terhubung: ${updated.accountName}",
+                    Toast.LENGTH_LONG
+                ).show()
+                openOAuthLoginSheet()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Gagal mengambil data YouTube: ${err.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private fun openOAuthLoginSheet() {
         OAuthLoginBottomSheet.show(
             context = this,
@@ -797,7 +885,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             youtubeAuth = youtubeOAuth,
             facebookAuth = facebookOAuth,
             callbacks = object : OAuthLoginBottomSheet.Callbacks {
-                override fun onStartYouTubeLogin(clientId: String) {
+                override fun onStartYouTubeNativeLogin() {
+                    startNativeGoogleYouTubeLogin()
+                }
+
+                override fun onStartYouTubeBrowserLogin(clientId: String) {
                     youtubeOAuth = youtubeOAuth.copy(clientId = clientId)
                     repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
                     oauthManager.launchYouTubeOAuth(clientId)

@@ -25,7 +25,8 @@ import com.streamfi.live.ui.dialogs.DialogUiHelper.sectionHeader
 object OAuthLoginBottomSheet {
 
     interface Callbacks {
-        fun onStartYouTubeLogin(clientId: String)
+        fun onStartYouTubeNativeLogin()
+        fun onStartYouTubeBrowserLogin(clientId: String)
         fun onCreateYouTubeLive(title: String, privacy: String)
         fun onLogoutYouTube()
 
@@ -55,14 +56,14 @@ object OAuthLoginBottomSheet {
             facebookAuth.clientId.ifBlank { "0" }
         ) != null
 
-        // 1. YouTube Live OAuth Card (Type: ANDROID!)
-        root.addView(sectionHeader(context, "YouTube Live (Google OAuth Tipe: ANDROID)"))
+        // 1. YouTube Live OAuth Card (Native Android Google Account Picker — NO browser!)
+        root.addView(sectionHeader(context, "YouTube Live (Google Account Picker Android)"))
         val ytCard = cardBox(context)
         ytCard.addView(TextView(context).apply {
             text = if (youtubeAuth.isConnected) {
                 "● Terhubung: ${youtubeAuth.accountName.ifBlank { "Akun YouTube" }}"
             } else {
-                "Buat OAuth Client ID bertipe ANDROID (bukan Web) di Google Cloud Console, lalu aktifkan Custom URI Scheme."
+                "Langsung pilih akun Gmail di HP tanpa buka browser! Cukup pastikan Package Name & SHA-1 terdaftar di Google Cloud Console (Android OAuth Client)."
             }
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
@@ -75,15 +76,8 @@ object OAuthLoginBottomSheet {
         })
 
         if (!youtubeAuth.isConnected) {
-            val etYtClientId = EditText(context).apply {
-                hint = "Google OAuth Client ID (Tipe Android)"
-                setText(youtubeAuth.clientId)
-            }
-            ytCard.addView(etYtClientId)
-
             ytCard.addView(TextView(context).apply {
-                text = "Package: com.streamfi.live  (tap untuk salin)\n" +
-                    "SHA-1: $sha1  (tap untuk salin)"
+                text = "Package: com.streamfi.live\nSHA-1 (tap untuk salin): $sha1"
                 textSize = 11f
                 setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
                 setPadding(0, context.dp(6), 0, context.dp(8))
@@ -93,15 +87,30 @@ object OAuthLoginBottomSheet {
             })
 
             ytCard.addView(MaterialButton(context).apply {
-                text = "Login dengan Google / YouTube"
+                text = "Pilih Akun Google / YouTube (Pop-up HP)"
                 setBackgroundColor(ContextCompat.getColor(context, R.color.platform_youtube))
+                setOnClickListener {
+                    dialog.dismiss()
+                    callbacks.onStartYouTubeNativeLogin()
+                }
+            })
+
+            val etYtClientId = EditText(context).apply {
+                hint = "Opsional: Client ID jika pakai Browser OAuth"
+                setText(youtubeAuth.clientId)
+                textSize = 12f
+            }
+            ytCard.addView(etYtClientId)
+            ytCard.addView(MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Alternatif: Login via Browser (PKCE)"
+                textSize = 11f
                 setOnClickListener {
                     val cid = etYtClientId.text.toString().trim()
                     if (cid.isEmpty()) {
-                        Toast.makeText(context, "Isi Google OAuth Client ID terlebih dahulu", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Isi Client ID dulu untuk mode Browser", Toast.LENGTH_SHORT).show()
                     } else {
                         dialog.dismiss()
-                        callbacks.onStartYouTubeLogin(cid)
+                        callbacks.onStartYouTubeBrowserLogin(cid)
                     }
                 }
             })

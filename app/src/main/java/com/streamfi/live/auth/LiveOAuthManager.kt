@@ -237,6 +237,31 @@ class LiveOAuthManager(private val context: Context) {
         context.startActivity(intent)
     }
 
+    suspend fun completeYouTubeLoginWithToken(
+        accessToken: String,
+        clientId: String = ""
+    ): Result<OAuthProviderConfig> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = accessToken.trim()
+            if (cleanToken.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Access token Google kosong"))
+            }
+            val channelName = fetchYouTubeChannelName(cleanToken)
+            Result.success(
+                OAuthProviderConfig(
+                    clientId = clientId.trim(),
+                    accessToken = cleanToken,
+                    refreshToken = "",
+                    accountName = channelName,
+                    expiresAtMs = System.currentTimeMillis() + 3500_000L
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Native Google token verification failed", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun handleYouTubeCallback(uri: Uri, clientId: String): Result<OAuthProviderConfig> =
         withContext(Dispatchers.IO) {
             try {
