@@ -26,6 +26,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.SurfaceHolder
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -33,6 +34,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -134,6 +136,35 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
+    private val facebookNativeLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        Toast.makeText(this, "Memproses login aplikasi Facebook...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = oauthManager.handleFacebookNativeActivityResult(
+                result.resultCode,
+                result.data,
+                facebookOAuth.clientId
+            )
+            res.onSuccess { updated ->
+                facebookOAuth = updated
+                repository.saveOAuthConfig(OAUTH_FACEBOOK, updated)
+                Toast.makeText(
+                    this@MainActivity,
+                    "Facebook terhubung: ${updated.accountName}",
+                    Toast.LENGTH_LONG
+                ).show()
+                openOAuthLoginSheet()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Login Facebook App gagal: ${err.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private val logoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -174,7 +205,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        hideSystemBars()
+        applyEdgeToEdgeSafeInsets()
 
         repository = StreamConfigRepository(this)
         overlayManager = OverlayRendererManager(this)
@@ -221,7 +252,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             }
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
-                if (uri.scheme == "streamfilive" && uri.host == "oauth") {
+                val isGoogleAndroidCallback = uri.scheme == "com.streamfi.live" &&
+                    (uri.path?.startsWith("/oauth2redirect") == true)
+                val isLegacyCallback = uri.scheme == "streamfilive" && uri.host == "oauth"
+                if (isGoogleAndroidCallback || isLegacyCallback) {
                     handleOAuthCallbackUri(uri)
                 }
             }
@@ -231,7 +265,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     private fun handleOAuthCallbackUri(uri: Uri) {
         val path = uri.path ?: ""
         when {
-            path.startsWith("/youtube") -> {
+            uri.scheme == "com.streamfi.live" || path.startsWith("/youtube") -> {
                 Toast.makeText(this, "Menyelesaikan login YouTube...", Toast.LENGTH_SHORT).show()
                 lifecycleScope.launch {
                     val res = oauthManager.handleYouTubeCallback(uri, youtubeOAuth.clientId)
@@ -254,36 +288,68 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 }
             }
             path.startsWith("/facebook") -> {
-                Toast.makeText(this, "Menyelesaikan login Facebook...", Toast.LENGTH_SHORT).show()
-                lifecycleScope.launch {
-                    val res = oauthManager.handleFacebookCallback(uri, facebookOAuth.clientId)
-                    res.onSuccess { updated ->
-                        facebookOAuth = updated
-                        repository.saveOAuthConfig(OAUTH_FACEBOOK, updated)
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Facebook terhubung: ${updated.accountName}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        openOAuthLoginSheet()
-                    }.onFailure { err ->
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Login Facebook gagal: ${err.message}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
+                handleFacebookTokenCallbackUrl(uri.toString())
             }
         }
     }
 
-    private fun hideSystemBars() {
+    private fun handleFacebookTokenCallbackUrl(url: String) {
+        Toast.makeText(this, "Menyelesaikan login Facebook...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = oauthManager.handleFacebookTokenUrl(url, facebookOAuth.clientId)
+            res.onSuccess { updated ->
+                facebookOAuth = updated
+                repository.saveOAuthConfig(OAUTH_FACEBOOK, updated)
+                Toast.makeText(
+                    this@MainActivity,
+                    "Facebook terhubung: ${updated.accountName}",
+                    Toast.LENGTH_LONG
+                ).show()
+                openOAuthLoginSheet()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Login Facebook gagal: ${err.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun applyEdgeToEdgeSafeInsets() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, binding.root)
-        controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        val density = resources.displayMetrics.density
+        val baseTop = (8 * density).toInt()
+        val baseSide = (12 * density).toInt()
+        val baseBottom = (14 * density).toInt()
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
+            val sysBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.statusBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.navigationBars()
+            )
+            (binding.topHud.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.topMargin = sysBars.top + baseTop
+                lp.marginStart = sysBars.left + baseSide
+                lp.marginEnd = sysBars.right + baseSide
+                binding.topHud.layoutParams = lp
+            }
+            (binding.rightDockScroll.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.marginEnd = sysBars.right + baseSide
+                binding.rightDockScroll.layoutParams = lp
+            }
+            (binding.bottomControlBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.bottomMargin = sysBars.bottom + baseBottom
+                binding.bottomControlBar.layoutParams = lp
+            }
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(binding.root)
     }
 
     private fun checkAndRequestPermissions() {
@@ -727,6 +793,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     private fun openOAuthLoginSheet() {
         OAuthLoginBottomSheet.show(
             context = this,
+            oauthManager = oauthManager,
             youtubeAuth = youtubeOAuth,
             facebookAuth = facebookOAuth,
             callbacks = object : OAuthLoginBottomSheet.Callbacks {
@@ -768,10 +835,29 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     Toast.makeText(this@MainActivity, "Logout YouTube selesai", Toast.LENGTH_SHORT).show()
                 }
 
-                override fun onStartFacebookLogin(appId: String) {
+                override fun onStartFacebookNativeLogin(appId: String) {
                     facebookOAuth = facebookOAuth.copy(clientId = appId)
                     repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
-                    oauthManager.launchFacebookOAuth(appId)
+                    val nativeIntent = oauthManager.buildFacebookNativeLoginIntent(appId)
+                    if (nativeIntent != null) {
+                        try {
+                            facebookNativeLoginLauncher.launch(nativeIntent)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Native Facebook App launch failed, falling back to WebView", e)
+                            onStartFacebookWebLogin(appId)
+                        }
+                    } else {
+                        onStartFacebookWebLogin(appId)
+                    }
+                }
+
+                override fun onStartFacebookWebLogin(appId: String) {
+                    facebookOAuth = facebookOAuth.copy(clientId = appId)
+                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
+                    val url = oauthManager.buildFacebookWebViewLoginUrl(appId)
+                    FacebookWebLoginDialog.show(this@MainActivity, url) { redirectUrl ->
+                        handleFacebookTokenCallbackUrl(redirectUrl)
+                    }
                 }
 
                 override fun onCreateFacebookLive(title: String) {

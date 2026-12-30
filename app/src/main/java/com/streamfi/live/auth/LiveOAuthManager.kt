@@ -1,8 +1,11 @@
 package com.streamfi.live.auth
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import android.util.Log
 import com.streamfi.live.model.OAuthProviderConfig
@@ -20,6 +23,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 data class CreatedLiveStreamResult(
     val serverUrl: String,
@@ -30,12 +34,55 @@ data class CreatedLiveStreamResult(
 
 /**
  * Handles OAuth 2.0 login and Live Broadcast creation for:
- * - YouTube Live (Google OAuth 2.0 PKCE + YouTube Data API v3)
- * - Facebook Live (Meta OAuth 2.0 + Graph API v21.0)
+ * - YouTube Live: Google OAuth 2.0 PKCE for Android Client ID (redirect: com.streamfi.live:/oauth2redirect)
+ * - Facebook Live: Native Facebook App SSO (com.facebook.katana.ProxyAuth) with in-app WebView fallback
+ *   using Meta's official https://www.facebook.com/connect/login_success.html redirect URI
  */
 class LiveOAuthManager(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_OAUTH, Context.MODE_PRIVATE)
+
+    /**
+     * Computes this APK's SHA-1 certificate fingerprint (for Google Cloud Console Android OAuth Client ID).
+     */
+    fun getAndroidSha1Fingerprint(): String {
+        val certBytes = getSigningCertificateBytes() ?: return "Tidak tersedia"
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        return digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+    }
+
+    /**
+     * Computes this APK's Base64 Key Hash (for Meta Developers → Settings → Basic → Android Platform).
+     */
+    fun getFacebookKeyHash(): String {
+        val certBytes = getSigningCertificateBytes() ?: return "Tidak tersedia"
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        return Base64.encodeToString(digest, Base64.NO_WRAP)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getSigningCertificateBytes(): ByteArray? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val sig = info.signingInfo?.apkContentsSigners?.firstOrNull()
+                    ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
+                sig?.toByteArray()
+            } else {
+                val info = context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to read APK signing certificate", e)
+            null
+        }
+    }
 
     fun launchYouTubeOAuth(clientId: String): Boolean {
         val cleanId = clientId.trim()
@@ -46,9 +93,12 @@ class LiveOAuthManager(private val context: Context) {
 
         val uri = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
             .appendQueryParameter("client_id", cleanId)
-            .appendQueryParameter("redirect_uri", REDIRECT_YOUTUBE)
+            .appendQueryParameter("redirect_uri", REDIRECT_YOUTUBE_ANDROID)
             .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("scope", "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl")
+            .appendQueryParameter(
+                "scope",
+                "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl"
+            )
             .appendQueryParameter("access_type", "offline")
             .appendQueryParameter("prompt", "consent")
             .appendQueryParameter("code_challenge", challenge)
@@ -59,18 +109,125 @@ class LiveOAuthManager(private val context: Context) {
         return true
     }
 
-    fun launchFacebookOAuth(appId: String): Boolean {
+    /**
+     * Checks whether the native Facebook Android app (Katana / Wakizashi) is installed and
+     * builds its native ProxyAuth SSO Intent so login opens directly in the Facebook App!
+     */
+    fun buildFacebookNativeLoginIntent(appId: String): Intent? {
         val cleanId = appId.trim()
-        if (cleanId.isEmpty()) return false
-        val uri = Uri.parse("https://www.facebook.com/v21.0/dialog/oauth").buildUpon()
-            .appendQueryParameter("client_id", cleanId)
-            .appendQueryParameter("redirect_uri", REDIRECT_FACEBOOK)
-            .appendQueryParameter("response_type", "token")
-            .appendQueryParameter("scope", "publish_video,pages_show_list,pages_read_engagement")
-            .build()
+        if (cleanId.isEmpty()) return null
 
-        openBrowser(uri)
-        return true
+        val packages = listOf("com.facebook.katana", "com.facebook.wakizashi")
+        for (pkg in packages) {
+            val intent = Intent().apply {
+                setClassName(pkg, "com.facebook.katana.ProxyAuth")
+                putExtra("client_id", cleanId)
+                putExtra("scope", FACEBOOK_SCOPES)
+                putExtra("response_type", "token,signed_request,graph_domain")
+                putExtra("return_scopes", "true")
+                putExtra("legacy_override", "v21.0")
+                putExtra("auth_type", "rerequest")
+                putExtra("default_audience", "everyone")
+                putExtra("e2e", "{\"init\":${System.currentTimeMillis()}}")
+                putExtra("state", UUID.randomUUID().toString())
+            }
+            val resolved = context.packageManager.resolveActivity(intent, 0)
+            if (resolved != null) {
+                return intent
+            }
+        }
+        return null
+    }
+
+    fun buildFacebookWebViewLoginUrl(appId: String): String {
+        return Uri.parse("https://m.facebook.com/v21.0/dialog/oauth").buildUpon()
+            .appendQueryParameter("client_id", appId.trim())
+            .appendQueryParameter("redirect_uri", REDIRECT_FACEBOOK_SUCCESS)
+            .appendQueryParameter("response_type", "token")
+            .appendQueryParameter("display", "touch")
+            .appendQueryParameter("scope", FACEBOOK_SCOPES)
+            .build()
+            .toString()
+    }
+
+    suspend fun handleFacebookNativeActivityResult(
+        resultCode: Int,
+        data: Intent?,
+        appId: String
+    ): Result<OAuthProviderConfig> = withContext(Dispatchers.IO) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            return@withContext Result.failure(IllegalStateException("Login dibatalkan di aplikasi Facebook"))
+        }
+        val extras = data.extras
+        val error = extras?.getString("error") ?: extras?.getString("error_type")
+        val errorMsg = extras?.getString("error_message") ?: extras?.getString("error_description")
+        if (!error.isNullOrBlank() || !errorMsg.isNullOrBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException(errorMsg ?: error ?: "Error dari aplikasi Facebook")
+            )
+        }
+        val token = extras?.getString("access_token")
+        if (token.isNullOrBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("Access token tidak diterima dari aplikasi Facebook (pastikan Key Hash & Package Name sudah ditambahkan di Meta Developers)")
+            )
+        }
+        val expiresIn = extras.getString("expires_in")?.toLongOrNull()
+            ?: extras.getLong("expires_in", 3600L)
+        fetchFacebookProfileAndBuildConfig(token, expiresIn, appId)
+    }
+
+    suspend fun handleFacebookTokenUrl(urlString: String, appId: String): Result<OAuthProviderConfig> =
+        withContext(Dispatchers.IO) {
+            try {
+                val uri = Uri.parse(urlString)
+                val fragmentParams = parseQueryParams(uri.fragment ?: "")
+                val error = uri.getQueryParameter("error_description")
+                    ?: uri.getQueryParameter("error")
+                    ?: fragmentParams["error_description"]
+                    ?: fragmentParams["error"]
+                if (!error.isNullOrBlank()) {
+                    return@withContext Result.failure(IllegalStateException(error))
+                }
+                val token = uri.getQueryParameter("access_token")
+                    ?: fragmentParams["access_token"]
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Access token Facebook tidak ditemukan")
+                    )
+                val expiresIn = (uri.getQueryParameter("expires_in")
+                    ?: fragmentParams["expires_in"])?.toLongOrNull() ?: 3600L
+                fetchFacebookProfileAndBuildConfig(token, expiresIn, appId)
+            } catch (e: Exception) {
+                Log.e(TAG, "Facebook token URL parse failed", e)
+                Result.failure(e)
+            }
+        }
+
+    private fun fetchFacebookProfileAndBuildConfig(
+        token: String,
+        expiresIn: Long,
+        appId: String
+    ): Result<OAuthProviderConfig> {
+        return try {
+            val meJson = JSONObject(
+                httpRequest(
+                    url = "https://graph.facebook.com/v21.0/me?fields=id,name&access_token=${urlEnc(token)}",
+                    method = "GET"
+                )
+            )
+            val name = meJson.optString("name", "Akun Facebook")
+            Result.success(
+                OAuthProviderConfig(
+                    clientId = appId.trim(),
+                    accessToken = token,
+                    accountName = name,
+                    expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed fetching Facebook profile", e)
+            Result.failure(e)
+        }
     }
 
     private fun openBrowser(uri: Uri) {
@@ -97,7 +254,7 @@ class LiveOAuthManager(private val context: Context) {
                         "code" to code,
                         "code_verifier" to verifier,
                         "grant_type" to "authorization_code",
-                        "redirect_uri" to REDIRECT_YOUTUBE
+                        "redirect_uri" to REDIRECT_YOUTUBE_ANDROID
                     )
                 )
                 val tokenResp = httpRequest(
@@ -127,38 +284,6 @@ class LiveOAuthManager(private val context: Context) {
             }
         }
 
-    suspend fun handleFacebookCallback(uri: Uri, appId: String): Result<OAuthProviderConfig> =
-        withContext(Dispatchers.IO) {
-            try {
-                // Facebook implicit grant returns token in URL fragment (#access_token=...) or query
-                val fragmentParams = parseQueryParams(uri.fragment ?: "")
-                val token = uri.getQueryParameter("access_token")
-                    ?: fragmentParams["access_token"]
-                    ?: return@withContext Result.failure(IllegalStateException("Access token Facebook tidak ditemukan"))
-                val expiresIn = (uri.getQueryParameter("expires_in")
-                    ?: fragmentParams["expires_in"])?.toLongOrNull() ?: 3600L
-
-                val meJson = JSONObject(
-                    httpRequest(
-                        url = "https://graph.facebook.com/v21.0/me?fields=id,name&access_token=${urlEnc(token)}",
-                        method = "GET"
-                    )
-                )
-                val name = meJson.optString("name", "Akun Facebook")
-                Result.success(
-                    OAuthProviderConfig(
-                        clientId = appId.trim(),
-                        accessToken = token,
-                        accountName = name,
-                        expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
-                    )
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "Facebook OAuth callback failed", e)
-                Result.failure(e)
-            }
-        }
-
     suspend fun createOrFetchYouTubeLiveStream(
         config: OAuthProviderConfig,
         title: String,
@@ -168,7 +293,6 @@ class LiveOAuthManager(private val context: Context) {
             val token = ensureValidYouTubeToken(config)
             val headers = mapOf("Authorization" to "Bearer $token")
 
-            // 1. Try reusing an existing bound/reusable liveStream or create a fresh one
             var streamId: String? = null
             var ingestionAddress: String? = null
             var streamKey: String? = null
@@ -219,7 +343,6 @@ class LiveOAuthManager(private val context: Context) {
                 streamKey = info.getString("streamName")
             }
 
-            // 2. Create a YouTube Live Broadcast & bind the stream to it
             val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
                 timeZone = TimeZone.getTimeZone("UTC")
             }
@@ -392,7 +515,8 @@ class LiveOAuthManager(private val context: Context) {
     }
 
     private fun generateCodeChallenge(verifier: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+        val digest = MessageDigest.getInstance("SHA-1".replace("SHA-1", "SHA-256"))
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
         return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
@@ -413,7 +537,8 @@ class LiveOAuthManager(private val context: Context) {
         private const val TAG = "LiveOAuthManager"
         private const val PREFS_OAUTH = "streamfi_oauth_pkce"
         private const val KEY_PKCE_VERIFIER = "pkce_verifier"
-        const val REDIRECT_YOUTUBE = "streamfilive://oauth/youtube"
-        const val REDIRECT_FACEBOOK = "streamfilive://oauth/facebook"
+        private const val FACEBOOK_SCOPES = "publish_video,pages_show_list,pages_read_engagement"
+        const val REDIRECT_YOUTUBE_ANDROID = "com.streamfi.live:/oauth2redirect"
+        const val REDIRECT_FACEBOOK_SUCCESS = "https://www.facebook.com/connect/login_success.html"
     }
 }

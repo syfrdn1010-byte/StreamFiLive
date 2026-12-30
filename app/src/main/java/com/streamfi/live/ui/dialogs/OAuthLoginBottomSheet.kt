@@ -29,13 +29,15 @@ object OAuthLoginBottomSheet {
         fun onCreateYouTubeLive(title: String, privacy: String)
         fun onLogoutYouTube()
 
-        fun onStartFacebookLogin(appId: String)
+        fun onStartFacebookNativeLogin(appId: String)
+        fun onStartFacebookWebLogin(appId: String)
         fun onCreateFacebookLive(title: String)
         fun onLogoutFacebook()
     }
 
     fun show(
         context: Context,
+        oauthManager: LiveOAuthManager,
         youtubeAuth: OAuthProviderConfig,
         facebookAuth: OAuthProviderConfig,
         callbacks: Callbacks
@@ -44,19 +46,25 @@ object OAuthLoginBottomSheet {
         val (scroll, root) = createSheetContainer(
             context,
             "Login OAuth YouTube & Facebook",
-            "Hubungkan akun untuk membuat judul siaran & mengambil Stream Key otomatis tanpa salin manual"
+            "Hubungkan akun untuk membuat judul siaran & mengambil Stream Key otomatis"
         )
 
-        // 1. YouTube Live OAuth Card
-        root.addView(sectionHeader(context, "YouTube Live (Google OAuth 2.0 + PKCE)"))
+        val sha1 = oauthManager.getAndroidSha1Fingerprint()
+        val fbKeyHash = oauthManager.getFacebookKeyHash()
+        val hasFacebookApp = oauthManager.buildFacebookNativeLoginIntent(
+            facebookAuth.clientId.ifBlank { "0" }
+        ) != null
+
+        // 1. YouTube Live OAuth Card (Type: ANDROID!)
+        root.addView(sectionHeader(context, "YouTube Live (Google OAuth Tipe: ANDROID)"))
         val ytCard = cardBox(context)
         ytCard.addView(TextView(context).apply {
             text = if (youtubeAuth.isConnected) {
                 "● Terhubung: ${youtubeAuth.accountName.ifBlank { "Akun YouTube" }}"
             } else {
-                "Belum login. Masukkan Google OAuth Client ID (Android/Web) lalu klik Login."
+                "Buat OAuth Client ID bertipe ANDROID (bukan Web) di Google Cloud Console, lalu aktifkan Custom URI Scheme."
             }
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(
                 ContextCompat.getColor(
@@ -68,19 +76,22 @@ object OAuthLoginBottomSheet {
 
         if (!youtubeAuth.isConnected) {
             val etYtClientId = EditText(context).apply {
-                hint = "Google OAuth Client ID (*.apps.googleusercontent.com)"
+                hint = "Google OAuth Client ID (Tipe Android)"
                 setText(youtubeAuth.clientId)
             }
             ytCard.addView(etYtClientId)
+
             ytCard.addView(TextView(context).apply {
-                text = "Redirect URI: ${LiveOAuthManager.REDIRECT_YOUTUBE} (tap untuk salin)"
+                text = "Package: com.streamfi.live  (tap untuk salin)\n" +
+                    "SHA-1: $sha1  (tap untuk salin)"
                 textSize = 11f
                 setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
-                setPadding(0, context.dp(4), 0, context.dp(8))
+                setPadding(0, context.dp(6), 0, context.dp(8))
                 setOnClickListener {
-                    copyToClipboard(context, LiveOAuthManager.REDIRECT_YOUTUBE)
+                    copyToClipboard(context, "SHA-1", sha1)
                 }
             })
+
             ytCard.addView(MaterialButton(context).apply {
                 text = "Login dengan Google / YouTube"
                 setBackgroundColor(ContextCompat.getColor(context, R.color.platform_youtube))
@@ -139,16 +150,18 @@ object OAuthLoginBottomSheet {
         }
         root.addView(ytCard)
 
-        // 2. Facebook Live OAuth Card
-        root.addView(sectionHeader(context, "Facebook Live (Meta Graph API v21.0)"))
+        // 2. Facebook Live OAuth Card (Native Facebook App SSO + In-App WebView Fallback)
+        root.addView(sectionHeader(context, "Facebook Live (Aplikasi Facebook / Web)"))
         val fbCard = cardBox(context)
         fbCard.addView(TextView(context).apply {
             text = if (facebookAuth.isConnected) {
                 "● Terhubung: ${facebookAuth.accountName.ifBlank { "Akun Facebook" }}"
+            } else if (hasFacebookApp) {
+                "Aplikasi Facebook terdeteksi! Login akan membuka aplikasi Facebook langsung (tambahkan Android Key Hash di Meta Developers)."
             } else {
-                "Belum login. Masukkan Meta / Facebook App ID lalu klik Login."
+                "Aplikasi Facebook tidak terdeteksi — login menggunakan jendela aman Facebook Web di dalam aplikasi."
             }
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(
                 ContextCompat.getColor(
@@ -164,17 +177,20 @@ object OAuthLoginBottomSheet {
                 setText(facebookAuth.clientId)
             }
             fbCard.addView(etFbAppId)
+
             fbCard.addView(TextView(context).apply {
-                text = "Redirect URI: ${LiveOAuthManager.REDIRECT_FACEBOOK} (tap untuk salin)"
+                text = "Key Hash Android (tap untuk salin): $fbKeyHash\n" +
+                    "Package: com.streamfi.live • Class: com.streamfi.live.ui.MainActivity"
                 textSize = 11f
                 setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
-                setPadding(0, context.dp(4), 0, context.dp(8))
+                setPadding(0, context.dp(6), 0, context.dp(8))
                 setOnClickListener {
-                    copyToClipboard(context, LiveOAuthManager.REDIRECT_FACEBOOK)
+                    copyToClipboard(context, "Facebook Key Hash", fbKeyHash)
                 }
             })
+
             fbCard.addView(MaterialButton(context).apply {
-                text = "Login dengan Facebook"
+                text = if (hasFacebookApp) "Login via Aplikasi Facebook" else "Login dengan Facebook"
                 setBackgroundColor(ContextCompat.getColor(context, R.color.platform_facebook))
                 setOnClickListener {
                     val aid = etFbAppId.text.toString().trim()
@@ -182,10 +198,30 @@ object OAuthLoginBottomSheet {
                         Toast.makeText(context, "Isi Facebook App ID terlebih dahulu", Toast.LENGTH_SHORT).show()
                     } else {
                         dialog.dismiss()
-                        callbacks.onStartFacebookLogin(aid)
+                        if (hasFacebookApp) {
+                            callbacks.onStartFacebookNativeLogin(aid)
+                        } else {
+                            callbacks.onStartFacebookWebLogin(aid)
+                        }
                     }
                 }
             })
+
+            if (hasFacebookApp) {
+                fbCard.addView(MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = "Alternatif: Login via Facebook Web (Dalam App)"
+                    textSize = 11f
+                    setOnClickListener {
+                        val aid = etFbAppId.text.toString().trim()
+                        if (aid.isEmpty()) {
+                            Toast.makeText(context, "Isi Facebook App ID terlebih dahulu", Toast.LENGTH_SHORT).show()
+                        } else {
+                            dialog.dismiss()
+                            callbacks.onStartFacebookWebLogin(aid)
+                        }
+                    }
+                })
+            }
         } else {
             val etFbTitle = EditText(context).apply {
                 hint = "Judul Live Facebook"
@@ -222,9 +258,9 @@ object OAuthLoginBottomSheet {
         return dialog
     }
 
-    private fun copyToClipboard(context: Context, text: String) {
+    private fun copyToClipboard(context: Context, label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Redirect URI", text))
-        Toast.makeText(context, "Disalin: $text", Toast.LENGTH_SHORT).show()
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, "$label disalin: $text", Toast.LENGTH_LONG).show()
     }
 }

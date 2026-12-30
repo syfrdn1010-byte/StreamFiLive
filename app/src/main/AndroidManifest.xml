@@ -29,6 +29,17 @@
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
+    <!-- Android 11+ Package visibility so we can launch native Facebook App for SSO login -->
+    <queries>
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.wakizashi" />
+        <package android:name="com.facebook.lite" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <!-- Hardware features -->
     <uses-feature
         android:name="android.hardware.usb.host"
@@ -74,7 +85,17 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
 
-            <!-- OAuth 2.0 Redirect Callback for YouTube (Google) & Facebook Login -->
+            <!-- Google OAuth 2.0 Android Client Redirect URI: com.streamfi.live:/oauth2redirect -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:path="/oauth2redirect"
+                    android:scheme="com.streamfi.live" />
+            </intent-filter>
+
+            <!-- Legacy / fallback custom scheme -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
