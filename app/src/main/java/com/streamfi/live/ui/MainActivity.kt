@@ -1025,10 +1025,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     ).show()
                 }
 
-                override fun onCreateFacebookLive(title: String) {
+                override fun onCreateFacebookLive(title: String, description: String, privacyValue: String) {
                     Toast.makeText(this@MainActivity, "Membuat siaran Facebook Live...", Toast.LENGTH_SHORT).show()
                     lifecycleScope.launch {
-                        val res = oauthManager.createFacebookLiveVideo(facebookOAuth, title)
+                        val res = oauthManager.createFacebookLiveVideo(
+                            config = facebookOAuth,
+                            title = title,
+                            description = description,
+                            privacyValue = privacyValue
+                        )
                         res.onSuccess { created ->
                             upsertPlatformDestination(
                                 platform = PlatformType.FACEBOOK,

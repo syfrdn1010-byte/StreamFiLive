@@ -102,7 +102,7 @@ class StudioSettingsPanelController(
         fun onStartFacebookNativeLogin(appId: String)
         fun onStartFacebookWebLogin(appId: String)
         fun onOpenFacebookLiveProducer()
-        fun onCreateFacebookLive(title: String)
+        fun onCreateFacebookLive(title: String, description: String, privacyValue: String)
         fun onLogoutFacebook()
 
         fun onUpdateOverlayState(newState: OverlayState)
@@ -764,7 +764,38 @@ class StudioSettingsPanelController(
                 hint = "Judul Live Facebook"
                 setText("StreamFi Live USB HD")
             }
+            val etFbDesc = EditText(context).apply {
+                hint = "Deskripsi Live (opsional)"
+                setText("Live Streaming via StreamFi Live")
+            }
             fbCard.addView(etFbTitle)
+            fbCard.addView(etFbDesc)
+
+            fbCard.addView(TextView(context).apply {
+                text = "Privasi Siaran:"
+                textSize = 11.5f
+                setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+                setPadding(0, context.dp(6), 0, context.dp(2))
+            })
+            var fbPrivacy = "EVERYONE"
+            val fbPrivGroup = ChipGroup(context).apply {
+                isSingleSelection = true
+                isSelectionRequired = true
+            }
+            listOf(
+                "EVERYONE" to "Publik",
+                "ALL_FRIENDS" to "Teman",
+                "SELF" to "Pribadi (Hanya Saya)"
+            ).forEach { (apiVal, label) ->
+                fbPrivGroup.addView(Chip(context).apply {
+                    text = label
+                    isCheckable = true
+                    isChecked = apiVal == fbPrivacy
+                    setOnClickListener { fbPrivacy = apiVal }
+                })
+            }
+            fbCard.addView(fbPrivGroup)
+
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, context.dp(8), 0, 0)
@@ -772,7 +803,13 @@ class StudioSettingsPanelController(
             row.addView(MaterialButton(context).apply {
                 text = "Buat Live & Isi Key"
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { host.onCreateFacebookLive(etFbTitle.text.toString().trim()) }
+                setOnClickListener {
+                    host.onCreateFacebookLive(
+                        etFbTitle.text.toString().trim(),
+                        etFbDesc.text.toString().trim(),
+                        fbPrivacy
+                    )
+                }
             })
             row.addView(MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
                 text = "Logout"

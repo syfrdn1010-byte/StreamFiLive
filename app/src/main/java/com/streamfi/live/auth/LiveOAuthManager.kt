@@ -422,15 +422,18 @@ class LiveOAuthManager(private val context: Context) {
     suspend fun createFacebookLiveVideo(
         config: OAuthProviderConfig,
         title: String,
-        description: String = "Live via StreamFi Live USB HD"
+        description: String = "Live via StreamFi Live USB HD",
+        privacyValue: String = "EVERYONE"
     ): Result<CreatedLiveStreamResult> = withContext(Dispatchers.IO) {
         try {
+            val privacyJson = JSONObject().put("value", privacyValue).toString()
             val form = buildFormBody(
                 mapOf(
                     "access_token" to config.accessToken,
                     "status" to "LIVE_NOW",
                     "title" to title.ifBlank { "StreamFi Live" },
-                    "description" to description
+                    "description" to description.ifBlank { "Live via StreamFi Live USB HD" },
+                    "privacy" to privacyJson
                 )
             )
             val resp = JSONObject(
