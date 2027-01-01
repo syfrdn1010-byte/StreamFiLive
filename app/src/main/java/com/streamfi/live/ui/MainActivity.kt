@@ -204,11 +204,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 }
             } catch (e: ApiException) {
                 Log.e(TAG, "Google native authorization failed (code=${e.statusCode})", e)
-                val detail = when (e.statusCode) {
-                    10 -> "Kode 10 (DEVELOPER_ERROR): SHA-1 di Google Cloud Console belum cocok dengan APK ini. Salin SHA-1 permanen di menu OAuth."
-                    16 -> "Login dibatalkan oleh pengguna."
-                    7 -> "Koneksi internet bermasalah (kode 7)."
-                    else -> "Kode ${e.statusCode}: ${e.statusMessage ?: e.message}"
+                val msg = e.message ?: ""
+                val detail = when {
+                    e.statusCode == 8 || msg.contains("UNREGISTERED", ignoreCase = true) || e.statusCode == 10 ->
+                        "SHA-1 permanen APK ini belum disimpan di Google Cloud Console (Android OAuth Client com.streamfi.live), atau tunggu 2–5 menit setelah Save."
+                    e.statusCode == 16 -> "Login dibatalkan oleh pengguna."
+                    e.statusCode == 7 -> "Koneksi internet bermasalah (kode 7)."
+                    else -> "Kode ${e.statusCode}: $msg"
                 }
                 Toast.makeText(this, "Login Google gagal — $detail", Toast.LENGTH_LONG).show()
                 return@registerForActivityResult

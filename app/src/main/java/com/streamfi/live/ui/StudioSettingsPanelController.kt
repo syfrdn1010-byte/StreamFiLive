@@ -732,55 +732,34 @@ class StudioSettingsPanelController(
         }
         root.addView(ytCard)
 
-        // Facebook
+        // Facebook (Clean 1-tap Login button only — App ID pre-configured internally)
         root.addView(sectionHeader(context, "Facebook Live"))
         val fbCard = cardBox(context)
-        fbCard.addView(TextView(context).apply {
-            text = if (fbAuth.isConnected) "● Terhubung: ${fbAuth.accountName}"
-            else "Login langsung via Aplikasi Facebook atau Web Facebook."
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(
-                ContextCompat.getColor(
-                    context,
-                    if (fbAuth.isConnected) R.color.accent_success else R.color.text_primary
-                )
-            )
-        })
         if (!fbAuth.isConnected) {
-            val etAppId = EditText(context).apply {
-                hint = "Facebook App ID"
-                setText(fbAuth.clientId)
-            }
-            fbCard.addView(etAppId)
-            fbCard.addView(TextView(context).apply {
-                text = "Key Hash Permanen (tap salin): $fbKeyHash"
-                textSize = 11f
-                setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
-                setPadding(0, context.dp(6), 0, context.dp(8))
-                setOnClickListener { copyToClipboard("Key Hash", fbKeyHash) }
-            })
+            val builtInAppId = fbAuth.clientId.ifBlank { com.streamfi.live.data.StreamConfigRepository.DEFAULT_FACEBOOK_APP_ID }
             fbCard.addView(MaterialButton(context).apply {
-                text = if (hasFbApp) "Login Cepat via Aplikasi Facebook" else "Login dengan Facebook"
+                text = "Login dengan Facebook"
                 setBackgroundColor(ContextCompat.getColor(context, R.color.platform_facebook))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
                 setOnClickListener {
-                    val aid = etAppId.text.toString().trim()
-                    if (aid.isEmpty()) {
-                        Toast.makeText(context, "Isi Facebook App ID dulu", Toast.LENGTH_SHORT).show()
-                    } else if (hasFbApp) {
-                        host.onStartFacebookNativeLogin(aid)
+                    if (hasFbApp) {
+                        host.onStartFacebookNativeLogin(builtInAppId)
                     } else {
-                        host.onStartFacebookWebLogin(aid)
+                        host.onStartFacebookWebLogin(builtInAppId)
                     }
                 }
             })
-            fbCard.addView(MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-                text = "Buka Facebook Live Producer (Salin Stream Key)"
-                textSize = 11f
-                setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
-                setOnClickListener { host.onOpenFacebookLiveProducer() }
-            })
         } else {
+            fbCard.addView(TextView(context).apply {
+                text = "● Terhubung: ${fbAuth.accountName}"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(context, R.color.accent_success))
+                setPadding(0, 0, 0, context.dp(6))
+            })
             val etFbTitle = EditText(context).apply {
                 hint = "Judul Live Facebook"
                 setText("StreamFi Live USB HD")
