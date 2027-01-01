@@ -78,4 +78,26 @@ class StreamModelsTest {
         assertTrue("Left channel should be significantly louder than Right", levels.left > 0.7f)
         assertTrue("Right channel should remain near silence", levels.right < 0.05f)
     }
+
+    @Test
+    fun testLogoProportionalSizeNeverSquishes() {
+        val cases = listOf(
+            // (bmpW, bmpH, canvasW, canvasH, scalePct)
+            Triple(300 to 90, 1280 to 720, 18f),   // Wide logo in Landscape
+            Triple(300 to 90, 720 to 1280, 18f),   // Wide logo in Portrait
+            Triple(200 to 200, 1920 to 1080, 20f), // Square logo in Landscape
+            Triple(200 to 200, 1080 to 1920, 20f), // Square logo in Portrait
+            Triple(100 to 250, 1280 to 720, 25f),  // Tall logo in Landscape (clamped proportionally)
+            Triple(100 to 250, 720 to 1280, 25f)   // Tall logo in Portrait
+        )
+        for ((bmp, canvas, scale) in cases) {
+            val (wPct, hPct) = com.streamfi.live.streaming.OverlayRendererManager
+                .computeProportionalSizePercent(scale, bmp.first, bmp.second, canvas.first, canvas.second)
+            val renderedW = (wPct / 100f) * canvas.first
+            val renderedH = (hPct / 100f) * canvas.second
+            val expectedAspect = bmp.first.toFloat() / bmp.second.toFloat()
+            val actualAspect = renderedW / renderedH
+            assertEquals("Aspect ratio must match for bmp=$bmp canvas=$canvas", expectedAspect, actualAspect, 0.01f)
+        }
+    }
 }

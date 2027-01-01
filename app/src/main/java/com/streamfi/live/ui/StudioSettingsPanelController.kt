@@ -353,9 +353,11 @@ class StudioSettingsPanelController(
 
             if (uvcState.connectedDevices.isNotEmpty()) {
                 val devGroup = ChipGroup(context).apply { isSingleSelection = true }
-                uvcState.connectedDevices.forEach { dev ->
+                uvcState.connectedDevices.forEachIndexed { idx, dev ->
                     devGroup.addView(Chip(context).apply {
-                        text = dev.productName ?: "USB Cam (${dev.vendorId}:${dev.productId})"
+                        val baseName = dev.productName?.takeIf { it.isNotBlank() }
+                            ?: "USB Cam (${dev.vendorId}:${dev.productId})"
+                        text = "UVC ${idx + 1} • $baseName"
                         isCheckable = true
                         isChecked = uvcState.activeDevice?.deviceId == dev.deviceId
                         setOnClickListener {

@@ -1,6 +1,7 @@
 package com.streamfi.live.streaming
 
 import android.graphics.SurfaceTexture
+import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.util.Log
 import android.view.Surface
@@ -116,7 +117,9 @@ class CustomUvcVideoSource(
     override fun getOrientationConfig() = OrientationConfig(forced = OrientationForced.LANDSCAPE)
 
     fun refreshDeviceList() {
-        val devices = runCatching { cameraHelper?.deviceList ?: emptyList() }.getOrDefault(emptyList())
+        val devices = runCatching { cameraHelper?.deviceList ?: emptyList() }
+            .getOrDefault(emptyList())
+            .sortedBy { it.deviceId }
         val current = _state.value
         _state.value = current.copy(
             connectedDevices = devices,
@@ -134,12 +137,23 @@ class CustomUvcVideoSource(
     }
 
     fun selectUsbDevice(device: UsbDevice) {
+        val current = _state.value
+        if (current.activeDevice?.deviceId == device.deviceId && current.isCameraOpen) {
+            return
+        }
         try {
+            val helper = cameraHelper
+            if (current.isCameraOpen && helper != null) {
+                runCatching { surface?.let { helper.removeSurface(it) } }
+                runCatching { helper.stopPreview() }
+                runCatching { helper.closeCamera() }
+            }
             _state.value = _state.value.copy(
                 activeDevice = device,
-                statusMessage = "Membuka ${device.productName ?: "USB Camera"}..."
+                isCameraOpen = false,
+                statusMessage = "Beralih ke ${device.productName ?: "USB Camera"}..."
             )
-            cameraHelper?.selectDevice(device)
+            helper?.selectDevice(device)
         } catch (e: Exception) {
             Log.e(TAG, "Failed selecting USB device", e)
             _state.value = _state.value.copy(
@@ -395,12 +409,23 @@ class CustomUvcVideoSource(
             Log.d(TAG, "USB camera attached: ${device.productName}")
             val devices = runCatching { cameraHelper?.deviceList ?: listOf(device) }
                 .getOrDefault(listOf(device))
-            _state.value = _state.value.copy(
-                connectedDevices = devices,
-                activeDevice = device,
-                statusMessage = "Terdeteksi: ${device.productName ?: "USB Webcam"}"
-            )
-            cameraHelper?.selectDevice(device)
+                .sortedBy { it.deviceId }
+            val current = _state.value
+            val alreadyStreamingAnother = current.isCameraOpen &&
+                current.activeDevice != null &&
+                current.activeDevice.deviceId != device.deviceId
+
+            if (alreadyStreamingAnother) {
+                // Keep current active UVC on main canvas; just add newly attached UVC to switcher list
+                _state.value = current.copy(connectedDevices = devices)
+            } else {
+                _state.value = current.copy(
+                    connectedDevices = devices,
+                    activeDevice = device,
+                    statusMessage = "Terdeteksi: ${device.productName ?: "USB Webcam"}"
+                )
+                cameraHelper?.selectDevice(device)
+            }
         }
 
         override fun onDeviceOpen(device: UsbDevice, isFirstOpen: Boolean) {
@@ -432,8 +457,12 @@ class CustomUvcVideoSource(
             val activeOpt = chosen ?: currentSize?.let {
                 UvcResolutionOption(it.width, it.height, if (it.fps > 0) it.fps else 30, it.type, it)
             }
+            val devices = runCatching { helper.deviceList ?: _state.value.connectedDevices }
+                .getOrDefault(_state.value.connectedDevices)
+                .sortedBy { it.deviceId }
 
             _state.value = _state.value.copy(
+                connectedDevices = devices,
                 activeDevice = device,
                 isCameraOpen = true,
                 supportedResolutions = options,
@@ -448,10 +477,12 @@ class CustomUvcVideoSource(
         override fun onCameraClose(device: UsbDevice) {
             Log.d(TAG, "USB camera closed: ${device.productName}")
             surface?.let { runCatching { cameraHelper?.removeSurface(it) } }
-            _state.value = _state.value.copy(
-                isCameraOpen = false,
-                statusMessage = "USB Webcam ditutup"
-            )
+            if (_state.value.activeDevice?.deviceId == device.deviceId) {
+                _state.value = _state.value.copy(
+                    isCameraOpen = false,
+                    statusMessage = "USB Webcam ditutup"
+                )
+            }
         }
 
         override fun onDeviceClose(device: UsbDevice) {
@@ -460,15 +491,34 @@ class CustomUvcVideoSource(
 
         override fun onDetach(device: UsbDevice) {
             Log.d(TAG, "USB camera detached: ${device.productName}")
-            val devices = runCatching { cameraHelper?.deviceList ?: emptyList() }.getOrDefault(emptyList())
-            _state.value = _state.value.copy(
+            val devices = runCatching { cameraHelper?.deviceList ?: emptyList() }
+                .getOrDefault(emptyList())
+                .filter { it.deviceId != device.deviceId }
+                .sortedBy { it.deviceId }
+            val current = _state.value
+            val wasActive = current.activeDevice?.deviceId == device.deviceId
+
+            if (!wasActive) {
+                // Only a standby UVC camera was unplugged; keep the live active camera untouched
+                _state.value = current.copy(connectedDevices = devices)
+                return
+            }
+
+            _state.value = current.copy(
                 connectedDevices = devices,
-                activeDevice = if (_state.value.activeDevice?.deviceId == device.deviceId) null else _state.value.activeDevice,
+                activeDevice = null,
                 isCameraOpen = false,
-                supportedResolutions = if (devices.isEmpty()) emptyList() else _state.value.supportedResolutions,
+                supportedResolutions = if (devices.isEmpty()) emptyList() else current.supportedResolutions,
                 activeResolution = null,
-                statusMessage = "USB Webcam dilepas"
+                statusMessage = if (devices.isEmpty()) {
+                    "USB Webcam dilepas"
+                } else {
+                    "USB aktif dilepas — beralih ke ${devices.first().productName ?: "USB lain"}..."
+                }
             )
+            if (devices.isNotEmpty()) {
+                selectUsbDevice(devices.first())
+            }
         }
 
         override fun onCancel(device: UsbDevice) {
@@ -482,5 +532,19 @@ class CustomUvcVideoSource(
 
     companion object {
         private const val TAG = "CustomUvcVideoSource"
+
+        /**
+         * Returns true if the USB device exposes a standard USB Video Class (UVC) interface
+         * (webcams, HDMI-to-USB capture cards, etc.), excluding hubs, mice, and USB mics.
+         */
+        fun isUvcVideoDevice(device: UsbDevice): Boolean {
+            if (device.deviceClass == UsbConstants.USB_CLASS_VIDEO) return true
+            for (i in 0 until device.interfaceCount) {
+                if (device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_VIDEO) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 }

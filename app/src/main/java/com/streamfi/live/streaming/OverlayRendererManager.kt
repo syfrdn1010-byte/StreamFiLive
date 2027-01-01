@@ -34,7 +34,10 @@ class OverlayRendererManager(private val context: Context) {
     private var lastLogoY = 5f
     private var lastLogoW = 18f
     private var lastLogoH = 12f
-    private var lastLogoAspect = 0.6f
+    private var lastLogoBitmapWidth = 300
+    private var lastLogoBitmapHeight = 90
+    private var lastCanvasWidth = 1280
+    private var lastCanvasHeight = 720
 
     fun getActiveFilterCount(): Int = lastFilterCount
 
@@ -45,13 +48,19 @@ class OverlayRendererManager(private val context: Context) {
 
     /**
      * Ultra-fast in-place update for logo drag, scale, and opacity without rebuilding OpenGL filters.
+     * Preserves exact bitmap aspect ratio on both Portrait and Landscape stream canvases.
      */
     fun updateLogoTransform(logo: LogoOverlayConfig) {
         val f = logoFilter ?: return
         if (!logo.enabled) return
         runCatching {
-            val wPct = logo.scalePercent.toFloat().coerceIn(8f, 45f)
-            val hPct = (wPct * lastLogoAspect * 1.4f).coerceIn(6f, 45f)
+            val (wPct, hPct) = computeProportionalSizePercent(
+                scalePercent = logo.scalePercent.toFloat(),
+                bitmapWidth = lastLogoBitmapWidth,
+                bitmapHeight = lastLogoBitmapHeight,
+                canvasWidth = lastCanvasWidth,
+                canvasHeight = lastCanvasHeight
+            )
             val pos = if (logo.useCustomPosition) {
                 logo.xPercent.coerceIn(0f, (100f - wPct).coerceAtLeast(0f)) to
                     logo.yPercent.coerceIn(0f, (100f - hPct).coerceAtLeast(0f))
@@ -82,9 +91,14 @@ class OverlayRendererManager(private val context: Context) {
         state: OverlayState,
         pipConfig: DualCameraPipConfig = DualCameraPipConfig(),
         pipManager: DualCameraPipManager? = null,
-        allowPip: Boolean = false
+        allowPip: Boolean = false,
+        canvasWidth: Int = lastCanvasWidth,
+        canvasHeight: Int = lastCanvasHeight
     ) {
         try {
+            lastCanvasWidth = canvasWidth.coerceAtLeast(1)
+            lastCanvasHeight = canvasHeight.coerceAtLeast(1)
+
             pipManager?.stopCamera()
             glInterface.clearFilters()
             colorFilter = null
@@ -108,16 +122,22 @@ class OverlayRendererManager(private val context: Context) {
                 count++
             }
 
-            // 3. Logo Watermark
+            // 3. Logo Watermark (aspect-ratio locked for both Portrait & Landscape)
             if (state.logoOverlay.enabled) {
                 val bmp = loadLogoBitmap(state.logoOverlay.imageUri)
                 if (bmp != null) {
                     val f = ImageObjectFilterRender()
                     glInterface.addFilter(f)
                     f.setImage(bmp)
-                    val wPct = state.logoOverlay.scalePercent.toFloat().coerceIn(8f, 45f)
-                    lastLogoAspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1).toFloat()
-                    val hPct = (wPct * lastLogoAspect * 1.4f).coerceIn(6f, 45f)
+                    lastLogoBitmapWidth = bmp.width.coerceAtLeast(1)
+                    lastLogoBitmapHeight = bmp.height.coerceAtLeast(1)
+                    val (wPct, hPct) = computeProportionalSizePercent(
+                        scalePercent = state.logoOverlay.scalePercent.toFloat(),
+                        bitmapWidth = lastLogoBitmapWidth,
+                        bitmapHeight = lastLogoBitmapHeight,
+                        canvasWidth = lastCanvasWidth,
+                        canvasHeight = lastCanvasHeight
+                    )
                     f.setScale(wPct, hPct)
                     val pos = if (state.logoOverlay.useCustomPosition) {
                         state.logoOverlay.xPercent.coerceIn(0f, (100f - wPct).coerceAtLeast(0f)) to
@@ -440,5 +460,40 @@ class OverlayRendererManager(private val context: Context) {
 
     companion object {
         private const val TAG = "OverlayRendererManager"
+
+        /**
+         * Computes RootEncoder (scaleX%, scaleY%) that preserves the exact bitmap aspect ratio
+         * on any canvas orientation (Landscape 16:9 or Portrait 9:16) without squishing.
+         *
+         * Because RootEncoder interprets scaleX as % of canvasWidth and scaleY as % of canvasHeight:
+         *   (scaleY * canvasHeight) / (scaleX * canvasWidth) == bitmapHeight / bitmapWidth
+         *   => scaleY = scaleX * (bitmapHeight / bitmapWidth) * (canvasWidth / canvasHeight)
+         */
+        fun computeProportionalSizePercent(
+            scalePercent: Float,
+            bitmapWidth: Int,
+            bitmapHeight: Int,
+            canvasWidth: Int,
+            canvasHeight: Int
+        ): Pair<Float, Float> {
+            val safeBmpW = bitmapWidth.coerceAtLeast(1).toFloat()
+            val safeBmpH = bitmapHeight.coerceAtLeast(1).toFloat()
+            val safeCanvasW = canvasWidth.coerceAtLeast(1).toFloat()
+            val safeCanvasH = canvasHeight.coerceAtLeast(1).toFloat()
+
+            val bmpHOverW = safeBmpH / safeBmpW
+            val canvasWOverH = safeCanvasW / safeCanvasH
+
+            var wPct = scalePercent.coerceIn(5f, 50f)
+            var hPct = wPct * bmpHOverW * canvasWOverH
+
+            val maxHeightPct = 55f
+            if (hPct > maxHeightPct) {
+                val ratio = maxHeightPct / hPct
+                hPct = maxHeightPct
+                wPct *= ratio
+            }
+            return wPct to hPct
+        }
     }
 }

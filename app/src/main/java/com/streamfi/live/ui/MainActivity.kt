@@ -28,12 +28,16 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.TextUtils
 import android.util.Log
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -111,6 +115,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     private var isStreamPrepared = false
     private var isVideoMuted = false
     private var isFlashlightOn = false
+    private var preparedCanvasWidth: Int = 1280
+    private var preparedCanvasHeight: Int = 720
+    private var isUvcSwitcherCollapsed: Boolean = false
+    private val uvcThumbnails = ConcurrentHashMap<Int, Bitmap>()
 
     private var liveStartTimestampMs: Long = 0L
     private var recordStartTimestampMs: Long = 0L
@@ -269,6 +277,23 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
+    private val usbDeviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    if (::uvcSource.isInitialized && currentCameraSource == CameraSourceType.USB_UVC) {
+                        uvcSource.refreshDeviceList()
+                    }
+                    binding.root.postDelayed({
+                        renderUvcMultiSwitcherOverlay()
+                        updateCameraInputBadge()
+                    }, 350L)
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -314,8 +339,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         updateQuickScoreboardVisibility()
 
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val usbFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        ContextCompat.registerReceiver(this, usbDeviceReceiver, usbFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         checkAndRequestPermissions()
         handleIncomingIntent(intent)
+        renderUvcMultiSwitcherOverlay()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -428,6 +459,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 lp.marginEnd = sysBars.right + baseSide
                 binding.rightDockScroll.layoutParams = lp
             }
+            (binding.uvcMultiSwitcherContainer.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.marginStart = sysBars.left + baseSide
+                binding.uvcMultiSwitcherContainer.layoutParams = lp
+            }
+            (binding.quickScoreboardBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.marginStart = sysBars.left + baseSide
+                binding.quickScoreboardBar.layoutParams = lp
+            }
             (binding.bottomControlBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
                 lp.bottomMargin = sysBars.bottom + baseBottom
                 binding.bottomControlBar.layoutParams = lp
@@ -483,7 +522,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
 
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-        val hasUsbDevice = usbManager.deviceList.values.isNotEmpty()
+        val hasUsbDevice = usbManager.deviceList.values.any { CustomUvcVideoSource.isUvcVideoDevice(it) }
         currentCameraSource = if (hasUsbDevice) CameraSourceType.USB_UVC else CameraSourceType.PHONE_BACK
 
         val initialVideoSource = if (currentCameraSource == CameraSourceType.USB_UVC) uvcSource else camera2Source
@@ -503,14 +542,25 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         lifecycleScope.launch {
             uvcSource.state.collect { state ->
                 updateCameraInputBadge(state)
+                renderUvcMultiSwitcherOverlay(state)
+                val activeId = state.activeDevice?.deviceId
+                if (state.isCameraOpen && activeId != null && currentCameraSource == CameraSourceType.USB_UVC) {
+                    binding.root.postDelayed({
+                        if (uvcSource.state.value.activeDevice?.deviceId == activeId &&
+                            uvcSource.state.value.isCameraOpen
+                        ) {
+                            captureUvcThumbnailIfPossible(activeId)
+                        }
+                    }, 700L)
+                }
             }
         }
     }
 
     private fun applyActivityOrientation() {
-        // Allow phone to rotate naturally between Portrait & Landscape so camera & UI stay 100% synced
-        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_FULL_USER) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        // Default directly to Landscape on app launch (user can still switch to Portrait in Settings -> Kamera & USB)
+        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
 
@@ -585,6 +635,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
 
             val w = videoConfig.resolutionPreset.longEdge
             val h = videoConfig.resolutionPreset.shortEdge
+            preparedCanvasWidth = if (isDisplayPortrait) h else w
+            preparedCanvasHeight = if (isDisplayPortrait) w else h
 
             audioMonitor.setStereoMode(audioConfig.stereo)
 
@@ -644,7 +696,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             state = overlayState,
             pipConfig = pipConfig,
             pipManager = pipManager,
-            allowPip = isPipAllowedForCurrentSource()
+            allowPip = isPipAllowedForCurrentSource(),
+            canvasWidth = preparedCanvasWidth,
+            canvasHeight = preparedCanvasHeight
         )
     }
 
@@ -787,6 +841,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             applyOverlaysToGl()
             updateCameraInputBadge()
             updateActiveMicLabel()
+            renderUvcMultiSwitcherOverlay()
         } catch (e: Exception) {
             Log.e(TAG, "Failed switching camera source to $target", e)
             Toast.makeText(this, "Gagal pindah kamera: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -802,6 +857,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         binding.btnDockFilter.setOnClickListener { openFilterSheet() }
         binding.btnDockAudio.setOnClickListener { openAudioSheet() }
         binding.btnDockSettings.setOnClickListener { openEncoderSettingsSheet() }
+
+        binding.uvcMultiSwitcherHeader.setOnClickListener {
+            isUvcSwitcherCollapsed = !isUvcSwitcherCollapsed
+            renderUvcMultiSwitcherOverlay()
+        }
 
         binding.btnGoLive.setOnClickListener { toggleGoLive() }
         binding.btnRecordToggle.setOnClickListener { toggleLocalRecording() }
@@ -1597,6 +1657,210 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         binding.tvCameraInputBadge.text = label
     }
 
+    /**
+     * Returns all connected USB Video Class (UVC) webcams & HDMI capture cards,
+     * merged from UVCAndroid and Android UsbManager, deduplicated and stably sorted by deviceId.
+     */
+    private fun getConnectedUvcDevices(
+        uvcState: UvcCameraState? = if (::uvcSource.isInitialized) uvcSource.state.value else null
+    ): List<UsbDevice> {
+        val byId = LinkedHashMap<Int, UsbDevice>()
+        uvcState?.connectedDevices?.forEach { dev ->
+            byId[dev.deviceId] = dev
+        }
+        val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager
+        usbManager?.deviceList?.values?.forEach { dev ->
+            if (CustomUvcVideoSource.isUvcVideoDevice(dev)) {
+                byId.putIfAbsent(dev.deviceId, dev)
+            }
+        }
+        return byId.values.sortedBy { it.deviceId }
+    }
+
+    private fun captureUvcThumbnailIfPossible(deviceId: Int) {
+        val s = stream ?: return
+        if (!s.isOnPreview && !s.isStreaming) return
+        runCatching {
+            s.getGlInterface().takePhoto { bmp ->
+                if (bmp != null && !bmp.isRecycled) {
+                    val thumb = Bitmap.createScaledBitmap(bmp, 160, 90, true)
+                    uvcThumbnails[deviceId] = thumb
+                    runOnUiThread {
+                        if (!isDestroyed) renderUvcMultiSwitcherOverlay()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun switchToUvcDevice(device: UsbDevice, index: Int) {
+        val currentActiveId = if (::uvcSource.isInitialized) uvcSource.state.value.activeDevice?.deviceId else null
+        if (currentCameraSource == CameraSourceType.USB_UVC && currentActiveId == device.deviceId) {
+            return
+        }
+        // Snapshot outgoing active UVC feed before switching so its mini tile shows its preview
+        if (currentCameraSource == CameraSourceType.USB_UVC && currentActiveId != null) {
+            captureUvcThumbnailIfPossible(currentActiveId)
+        }
+        if (currentCameraSource != CameraSourceType.USB_UVC) {
+            switchCameraSource(CameraSourceType.USB_UVC)
+        }
+        if (::uvcSource.isInitialized) {
+            uvcSource.selectUsbDevice(device)
+        }
+        val label = device.productName?.takeIf { it.isNotBlank() } ?: "USB Capture"
+        Toast.makeText(this, "Canvas Live → UVC ${index + 1}: $label", Toast.LENGTH_SHORT).show()
+        renderUvcMultiSwitcherOverlay()
+    }
+
+    /**
+     * Renders the preview-only on-screen Multi-UVC mini switcher overlay whenever
+     * more than 1 UVC camera / HDMI capture card is detected.
+     * Note: This is pure Android UI layered over previewSurface — NEVER sent to Live output.
+     */
+    private fun renderUvcMultiSwitcherOverlay(
+        uvcState: UvcCameraState? = if (::uvcSource.isInitialized) uvcSource.state.value else null
+    ) {
+        val devices = getConnectedUvcDevices(uvcState)
+        if (devices.size <= 1) {
+            binding.uvcMultiSwitcherContainer.visibility = View.GONE
+            return
+        }
+
+        binding.uvcMultiSwitcherContainer.visibility = View.VISIBLE
+        binding.tvUvcSwitcherTitle.text = "MULTI-UVC (${devices.size}) • SWITCH"
+        binding.tvUvcSwitcherToggle.text = if (isUvcSwitcherCollapsed) "▸" else "▾"
+        binding.uvcSwitcherScroll.visibility = if (isUvcSwitcherCollapsed) View.GONE else View.VISIBLE
+        if (isUvcSwitcherCollapsed) return
+
+        val row = binding.uvcSwitcherCardsRow
+        row.removeAllViews()
+        val density = resources.displayMetrics.density
+        val cardW = (116 * density).toInt()
+        val cardH = (66 * density).toInt()
+        val pad = (4 * density).toInt()
+        val activeDeviceId = uvcState?.activeDevice?.deviceId
+        val isUvcMainActive = currentCameraSource == CameraSourceType.USB_UVC
+
+        devices.forEachIndexed { idx, dev ->
+            val isActive = isUvcMainActive && activeDeviceId == dev.deviceId
+            val card = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(cardW, cardH).apply {
+                    if (idx < devices.lastIndex) marginEnd = (8 * density).toInt()
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = 10 * density
+                    setColor(0xE60B1120.toInt())
+                    setStroke(
+                        (if (isActive) 2.2f else 1f).let { (it * density).toInt().coerceAtLeast(1) },
+                        if (isActive) ContextCompat.getColor(this@MainActivity, R.color.accent_live)
+                        else ContextCompat.getColor(this@MainActivity, R.color.studio_card_stroke)
+                    )
+                }
+                clipToOutline = true
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { switchToUvcDevice(dev, idx) }
+            }
+
+            // Mini preview thumbnail (captured when that UVC was last active) or camera icon
+            val thumbBitmap = uvcThumbnails[dev.deviceId]
+            val thumbView = ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                if (thumbBitmap != null && !thumbBitmap.isRecycled) {
+                    setImageBitmap(thumbBitmap)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    alpha = if (isActive) 0.92f else 0.72f
+                } else {
+                    setImageResource(R.drawable.ic_usb_cam)
+                    scaleType = ImageView.ScaleType.CENTER
+                    setPadding(0, (6 * density).toInt(), 0, (14 * density).toInt())
+                    setColorFilter(
+                        ContextCompat.getColor(
+                            this@MainActivity,
+                            if (isActive) R.color.accent_usb else R.color.text_secondary
+                        )
+                    )
+                    alpha = 0.75f
+                }
+            }
+            card.addView(thumbView)
+
+            // Subtle dark scrim at bottom for readable label
+            val bottomScrim = View(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    (22 * density).toInt(),
+                    Gravity.BOTTOM
+                )
+                setBackgroundColor(0xB8000000.toInt())
+            }
+            card.addView(bottomScrim)
+
+            // Top-left index badge: UVC 1, UVC 2...
+            val idxBadge = TextView(this).apply {
+                text = "UVC ${idx + 1}"
+                textSize = 9.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.white))
+                background = GradientDrawable().apply {
+                    cornerRadius = 6 * density
+                    setColor(0xB30F172A.toInt())
+                }
+                setPadding((5 * density).toInt(), (1 * density).toInt(), (5 * density).toInt(), (1 * density).toInt())
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START
+                ).apply { setMargins(pad, pad, pad, pad) }
+            }
+            card.addView(idxBadge)
+
+            // Top-right Tally badge: ● LIVE (active on main canvas) vs STANDBY
+            val tallyBadge = TextView(this).apply {
+                text = if (isActive) "● AKTIF" else "PILIH"
+                textSize = 8.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.white))
+                background = GradientDrawable().apply {
+                    cornerRadius = 6 * density
+                    setColor(
+                        if (isActive) ContextCompat.getColor(this@MainActivity, R.color.accent_live)
+                        else 0x99334155.toInt()
+                    )
+                }
+                setPadding((5 * density).toInt(), (1 * density).toInt(), (5 * density).toInt(), (1 * density).toInt())
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END
+                ).apply { setMargins(pad, pad, pad, pad) }
+            }
+            card.addView(tallyBadge)
+
+            // Bottom device name
+            val nameLabel = TextView(this).apply {
+                text = dev.productName?.takeIf { it.isNotBlank() } ?: "USB Capture #${idx + 1}"
+                textSize = 9.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.white))
+                setPadding((6 * density).toInt(), 0, (6 * density).toInt(), (3 * density).toInt())
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                )
+            }
+            card.addView(nameLabel)
+
+            row.addView(card)
+        }
+    }
+
     private fun renderPlatformBadges() {
         val container = binding.platformBadgesContainer
         container.removeAllViews()
@@ -1811,6 +2075,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         vuMeterJob?.cancel()
         reconnectJobs.values.forEach { it.cancel() }
         runCatching { unregisterReceiver(batteryReceiver) }
+        runCatching { unregisterReceiver(usbDeviceReceiver) }
         runCatching {
             (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
                 .unregisterDisplayListener(displayListener)
