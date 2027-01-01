@@ -32,6 +32,7 @@ object OAuthLoginBottomSheet {
 
         fun onStartFacebookNativeLogin(appId: String)
         fun onStartFacebookWebLogin(appId: String)
+        fun onOpenFacebookLiveProducer()
         fun onCreateFacebookLive(title: String)
         fun onLogoutFacebook()
     }
@@ -159,16 +160,16 @@ object OAuthLoginBottomSheet {
         }
         root.addView(ytCard)
 
-        // 2. Facebook Live OAuth Card (Native Facebook App SSO + In-App WebView Fallback)
-        root.addView(sectionHeader(context, "Facebook Live (Aplikasi Facebook / Web)"))
+        // 2. Facebook Live OAuth Card (Native Facebook App SSO + In-App WebView + Direct Live Producer)
+        root.addView(sectionHeader(context, "Facebook Live (Aplikasi Facebook / Cepat)"))
         val fbCard = cardBox(context)
         fbCard.addView(TextView(context).apply {
             text = if (facebookAuth.isConnected) {
                 "● Terhubung: ${facebookAuth.accountName.ifBlank { "Akun Facebook" }}"
             } else if (hasFacebookApp) {
-                "Aplikasi Facebook terdeteksi! Login akan membuka aplikasi Facebook langsung (tambahkan Android Key Hash di Meta Developers)."
+                "Aplikasi Facebook terdeteksi! Login langsung via Aplikasi Facebook (jika gagal, otomatis alihkan ke Web Facebook di dalam app)."
             } else {
-                "Aplikasi Facebook tidak terdeteksi — login menggunakan jendela aman Facebook Web di dalam aplikasi."
+                "Login menggunakan jendela aman Facebook di dalam aplikasi."
             }
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
@@ -182,13 +183,13 @@ object OAuthLoginBottomSheet {
 
         if (!facebookAuth.isConnected) {
             val etFbAppId = EditText(context).apply {
-                hint = "Facebook App ID (dari developers.facebook.com)"
+                hint = "Facebook App ID (contoh: 969943182751957)"
                 setText(facebookAuth.clientId)
             }
             fbCard.addView(etFbAppId)
 
             fbCard.addView(TextView(context).apply {
-                text = "Key Hash Android (tap untuk salin): $fbKeyHash\n" +
+                text = "Key Hash Permanen (tap salin): $fbKeyHash\n" +
                     "Package: com.streamfi.live • Class: com.streamfi.live.ui.MainActivity"
                 textSize = 11f
                 setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
@@ -199,7 +200,7 @@ object OAuthLoginBottomSheet {
             })
 
             fbCard.addView(MaterialButton(context).apply {
-                text = if (hasFacebookApp) "Login via Aplikasi Facebook" else "Login dengan Facebook"
+                text = if (hasFacebookApp) "Login Cepat via Aplikasi Facebook" else "Login dengan Facebook"
                 setBackgroundColor(ContextCompat.getColor(context, R.color.platform_facebook))
                 setOnClickListener {
                     val aid = etFbAppId.text.toString().trim()
@@ -218,7 +219,7 @@ object OAuthLoginBottomSheet {
 
             if (hasFacebookApp) {
                 fbCard.addView(MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                    text = "Alternatif: Login via Facebook Web (Dalam App)"
+                    text = "Login via Web Facebook (Tanpa Key Hash)"
                     textSize = 11f
                     setOnClickListener {
                         val aid = etFbAppId.text.toString().trim()
@@ -231,6 +232,16 @@ object OAuthLoginBottomSheet {
                     }
                 })
             }
+
+            fbCard.addView(MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+                text = "Atau Buka Facebook Live Producer (Salin Stream Key)"
+                textSize = 11f
+                setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
+                setOnClickListener {
+                    dialog.dismiss()
+                    callbacks.onOpenFacebookLiveProducer()
+                }
+            })
         } else {
             val etFbTitle = EditText(context).apply {
                 hint = "Judul Live Facebook"

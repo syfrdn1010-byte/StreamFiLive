@@ -33,6 +33,7 @@ object CameraInputBottomSheet {
         fun onSelectUvcResolution(option: UvcResolutionOption)
         fun onUpdatePipConfig(config: DualCameraPipConfig)
         fun onChangeOrientation(orientation: StreamOrientation)
+        fun onChangeManualRotation(degrees: Int)
         fun onChangeMirror(horizontal: Boolean, vertical: Boolean)
         fun onToggleFlashlight(enabled: Boolean)
     }
@@ -382,6 +383,28 @@ object CameraInputBottomSheet {
             })
         }
         transformCard.addView(orientGroup)
+
+        transformCard.addView(TextView(context).apply {
+            text = "Koreksi Rotasi Kamera (jika gambar miring / terbalik):"
+            textSize = 11f
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            setPadding(0, context.dp(8), 0, context.dp(2))
+        })
+        val rotGroup = ChipGroup(context).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+        }
+        listOf(0, 90, 180, 270).forEach { deg ->
+            rotGroup.addView(Chip(context).apply {
+                text = if (deg == 0) "Auto (0°)" else "${deg}°"
+                isCheckable = true
+                isChecked = videoConfig.manualRotationOffset == deg
+                setOnClickListener {
+                    callbacks.onChangeManualRotation(deg)
+                }
+            })
+        }
+        transformCard.addView(rotGroup)
 
         var mirrorH = videoConfig.mirrorHorizontal
         var mirrorV = videoConfig.mirrorVertical

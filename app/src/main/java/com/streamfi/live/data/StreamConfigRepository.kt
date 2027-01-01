@@ -86,6 +86,7 @@ class StreamConfigRepository(context: Context) {
             iFrameInterval = prefs.getInt(KEY_VIDEO_IFRAME, 2),
             codec = codec,
             orientation = orientation,
+            manualRotationOffset = prefs.getInt(KEY_MANUAL_ROTATION, 0),
             mirrorHorizontal = prefs.getBoolean(KEY_MIRROR_H, false),
             mirrorVertical = prefs.getBoolean(KEY_MIRROR_V, false),
             autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
@@ -100,6 +101,7 @@ class StreamConfigRepository(context: Context) {
             .putInt(KEY_VIDEO_IFRAME, config.iFrameInterval)
             .putString(KEY_VIDEO_CODEC, config.codec.name)
             .putString(KEY_VIDEO_ORIENTATION, config.orientation.name)
+            .putInt(KEY_MANUAL_ROTATION, config.manualRotationOffset)
             .putBoolean(KEY_MIRROR_H, config.mirrorHorizontal)
             .putBoolean(KEY_MIRROR_V, config.mirrorVertical)
             .putBoolean(KEY_AUTO_RECONNECT, config.autoReconnect)
@@ -291,6 +293,7 @@ class StreamConfigRepository(context: Context) {
         private const val KEY_VIDEO_IFRAME = "video_iframe"
         private const val KEY_VIDEO_CODEC = "video_codec"
         private const val KEY_VIDEO_ORIENTATION = "video_orientation"
+        private const val KEY_MANUAL_ROTATION = "manual_rotation"
         private const val KEY_MIRROR_H = "mirror_h"
         private const val KEY_MIRROR_V = "mirror_v"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"

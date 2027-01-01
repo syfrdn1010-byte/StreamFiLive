@@ -194,6 +194,7 @@ data class VideoEncoderConfig(
     val iFrameInterval: Int = 2,
     val codec: StreamVideoCodec = StreamVideoCodec.H264,
     val orientation: StreamOrientation = StreamOrientation.LANDSCAPE,
+    val manualRotationOffset: Int = 0,
     val mirrorHorizontal: Boolean = false,
     val mirrorVertical: Boolean = false,
     val autoReconnect: Boolean = true

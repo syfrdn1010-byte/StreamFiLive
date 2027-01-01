@@ -7,10 +7,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.media.AudioDeviceInfo
@@ -22,6 +25,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.view.SurfaceHolder
@@ -144,6 +149,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     private val facebookNativeLoginLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        if (result.resultCode == Activity.RESULT_CANCELED && result.data == null) {
+            Toast.makeText(this, "Login Facebook dibatalkan", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
         Toast.makeText(this, "Memproses login aplikasi Facebook...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val res = oauthManager.handleFacebookNativeActivityResult(
@@ -161,11 +170,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 ).show()
                 openOAuthLoginSheet()
             }.onFailure { err ->
+                Log.w(TAG, "Facebook native app login failed, auto-fallback to in-app WebView", err)
                 Toast.makeText(
                     this@MainActivity,
-                    "Login Facebook App gagal: ${err.message}",
+                    "App Facebook gagal (${err.message}). Membuka login Web Facebook di dalam app...",
                     Toast.LENGTH_LONG
                 ).show()
+                val appId = facebookOAuth.clientId
+                if (appId.isNotBlank()) {
+                    val url = oauthManager.buildFacebookWebViewLoginUrl(appId)
+                    FacebookWebLoginDialog.show(this@MainActivity, url) { redirectUrl ->
+                        handleFacebookTokenCallbackUrl(redirectUrl)
+                    }
+                }
             }
         }
     }
@@ -173,21 +190,41 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     private val googleNativeAuthLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
-        if (activityResult.resultCode != Activity.RESULT_OK || activityResult.data == null) {
-            Toast.makeText(this, "Login Google dibatalkan", Toast.LENGTH_SHORT).show()
-            return@registerForActivityResult
+        val data = activityResult.data
+        if (data != null) {
+            try {
+                val authResult = Identity.getAuthorizationClient(this)
+                    .getAuthorizationResultFromIntent(data)
+                if (!authResult.accessToken.isNullOrBlank()) {
+                    handleNativeGoogleAccessToken(authResult.accessToken)
+                    return@registerForActivityResult
+                }
+            } catch (e: ApiException) {
+                Log.e(TAG, "Google native authorization failed (code=${e.statusCode})", e)
+                val detail = when (e.statusCode) {
+                    10 -> "Kode 10 (DEVELOPER_ERROR): SHA-1 di Google Cloud Console belum cocok dengan APK ini. Salin SHA-1 permanen di menu OAuth."
+                    16 -> "Login dibatalkan oleh pengguna."
+                    7 -> "Koneksi internet bermasalah (kode 7)."
+                    else -> "Kode ${e.statusCode}: ${e.statusMessage ?: e.message}"
+                }
+                Toast.makeText(this, "Login Google gagal — $detail", Toast.LENGTH_LONG).show()
+                return@registerForActivityResult
+            }
         }
-        try {
-            val authResult = Identity.getAuthorizationClient(this)
-                .getAuthorizationResultFromIntent(activityResult.data)
-            handleNativeGoogleAccessToken(authResult.accessToken)
-        } catch (e: ApiException) {
-            Log.e(TAG, "Google native authorization failed (code=${e.statusCode})", e)
+        if (activityResult.resultCode != Activity.RESULT_OK) {
             Toast.makeText(
                 this,
-                "Login Google gagal (kode ${e.statusCode}): pastikan Package & SHA-1 cocok di Google Cloud Console",
+                "Login Google tidak selesai (pastikan SHA-1 permanen APK ini & email Test User sudah didaftarkan di Google Cloud Console).",
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            syncCameraOrientationToDisplay()
         }
     }
 
@@ -246,6 +283,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         pipConfig = repository.loadPipConfig()
         youtubeOAuth = repository.loadOAuthConfig(OAUTH_YOUTUBE)
         facebookOAuth = repository.loadOAuthConfig(OAUTH_FACEBOOK)
+
+        applyActivityOrientation()
+        (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+            .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
 
         binding.previewSurface.holder.addCallback(this)
 
@@ -443,6 +484,40 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
+    private fun applyActivityOrientation() {
+        val target = if (videoConfig.orientation == StreamOrientation.PORTRAIT) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        if (requestedOrientation != target) {
+            requestedOrientation = target
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncCameraOrientationToDisplay()
+    }
+
+    private fun syncCameraOrientationToDisplay() {
+        val s = stream ?: return
+        if (!isStreamPrepared) return
+        val gl = s.getGlInterface()
+        val extra = videoConfig.manualRotationOffset
+        when (currentCameraSource) {
+            CameraSourceType.PHONE_BACK, CameraSourceType.PHONE_FRONT -> {
+                val displayCamRot = CameraHelper.getCameraOrientation(this)
+                val baseGlOri = if (displayCamRot == 0) 270 else displayCamRot - 90
+                gl.setCameraOrientation((baseGlOri + extra) % 360)
+                gl.setRotation(0)
+            }
+            CameraSourceType.USB_UVC, CameraSourceType.SCREEN_CAPTURE -> {
+                gl.setRotation(extra % 360)
+            }
+        }
+    }
+
     private fun prepareEncodersAndStartPreview() {
         val s = stream ?: return
         if (s.isStreaming || s.isRecording) return
@@ -484,9 +559,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 setIsStreamVerticalFlip(videoConfig.mirrorVertical)
                 setIsPreviewVerticalFlip(videoConfig.mirrorVertical)
             }
+            syncCameraOrientationToDisplay()
 
             if (isSurfaceReady && isStreamPrepared) {
                 s.startPreview(binding.previewSurface)
+                syncCameraOrientationToDisplay()
                 applyOverlaysToGl()
             }
             updateCameraInputBadge()
@@ -648,6 +725,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 CameraSourceType.SCREEN_CAPTURE -> Unit
             }
             currentCameraSource = target
+            syncCameraOrientationToDisplay()
             applyOverlaysToGl()
             updateCameraInputBadge()
             updateActiveMicLabel()
@@ -734,7 +812,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 override fun onChangeOrientation(orientation: StreamOrientation) {
                     videoConfig = videoConfig.copy(orientation = orientation)
                     repository.saveVideoConfig(videoConfig)
+                    applyActivityOrientation()
                     prepareEncodersAndStartPreview()
+                }
+
+                override fun onChangeManualRotation(degrees: Int) {
+                    videoConfig = videoConfig.copy(manualRotationOffset = degrees)
+                    repository.saveVideoConfig(videoConfig)
+                    syncCameraOrientationToDisplay()
                 }
 
                 override fun onChangeMirror(horizontal: Boolean, vertical: Boolean) {
@@ -950,6 +1035,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     FacebookWebLoginDialog.show(this@MainActivity, url) { redirectUrl ->
                         handleFacebookTokenCallbackUrl(redirectUrl)
                     }
+                }
+
+                override fun onOpenFacebookLiveProducer() {
+                    runCatching {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/live/producer"))
+                        )
+                    }
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Salin Stream Key dari Facebook Live Producer lalu tempel di menu Platform → Edit Facebook.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
 
                 override fun onCreateFacebookLive(title: String) {
@@ -1630,6 +1728,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         vuMeterJob?.cancel()
         reconnectJobs.values.forEach { it.cancel() }
         runCatching { unregisterReceiver(batteryReceiver) }
+        runCatching {
+            (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+                .unregisterDisplayListener(displayListener)
+        }
         pipManager.release()
         runCatching { mediaProjection?.stop() }
         stream?.let { s ->
