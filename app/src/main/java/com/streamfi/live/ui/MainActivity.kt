@@ -36,6 +36,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -57,6 +58,7 @@ import com.pedro.encoder.input.sources.audio.MixAudioSource
 import com.pedro.encoder.input.sources.video.Camera2Source
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.encoder.input.video.CameraHelper
+import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.library.base.recording.RecordController
 import com.streamfi.live.R
 import com.streamfi.live.auth.LiveOAuthManager
@@ -84,6 +86,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     private lateinit var telemetryMonitor: SystemTelemetryMonitor
     private lateinit var pipManager: DualCameraPipManager
     private lateinit var oauthManager: LiveOAuthManager
+    private lateinit var settingsPanel: StudioSettingsPanelController
 
     private lateinit var uvcSource: CustomUvcVideoSource
     private lateinit var camera2Source: Camera2Source
@@ -288,6 +291,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
             .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
 
+        initStudioSettingsPanel()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (::settingsPanel.isInitialized && settingsPanel.isOpen()) {
+                    settingsPanel.close()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+
         binding.previewSurface.holder.addCallback(this)
 
         setupClickListeners()
@@ -414,6 +429,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 lp.bottomMargin = sysBars.bottom + baseBottom
                 binding.bottomControlBar.layoutParams = lp
             }
+            if (::settingsPanel.isInitialized) {
+                settingsPanel.applySafeInsets(sysBars.top, sysBars.bottom, sysBars.right)
+            }
             windowInsets
         }
         ViewCompat.requestApplyInsets(binding.root)
@@ -497,6 +515,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (::settingsPanel.isInitialized) {
+            settingsPanel.updatePanelWidthForOrientation()
+        }
         syncCameraOrientationToDisplay()
     }
 
@@ -504,15 +525,23 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         val s = stream ?: return
         if (!isStreamPrepared) return
         val gl = s.getGlInterface()
+        gl.setAspectRatioMode(AspectRatioMode.Adjust)
+
         val extra = videoConfig.manualRotationOffset
         when (currentCameraSource) {
             CameraSourceType.PHONE_BACK, CameraSourceType.PHONE_FRONT -> {
                 val displayCamRot = CameraHelper.getCameraOrientation(this)
-                val baseGlOri = if (displayCamRot == 0) 270 else displayCamRot - 90
-                gl.setCameraOrientation((baseGlOri + extra) % 360)
+                val uiOri = if (displayCamRot == 0) 270 else displayCamRot - 90
+                val isPort = uiOri == 0 || uiOri == 180
+                gl.autoHandleOrientation = (extra == 0)
+                gl.setCameraOrientation((uiOri + extra) % 360)
+                gl.setIsPortrait(isPort)
                 gl.setRotation(0)
             }
             CameraSourceType.USB_UVC, CameraSourceType.SCREEN_CAPTURE -> {
+                gl.autoHandleOrientation = false
+                val isPortStream = videoConfig.orientation == StreamOrientation.PORTRAIT
+                gl.setIsPortrait(isPortStream)
                 gl.setRotation(extra % 360)
             }
         }
@@ -529,7 +558,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             s.setVideoCodec(videoCodec)
             s.setAudioCodec(AudioCodec.AAC)
 
-            val rotation = if (videoConfig.orientation == StreamOrientation.PORTRAIT) 90 else 0
+            // Match encoder rotation to actual display rotation so camera & screen are 100% synced and never squished!
+            val displayRot = CameraHelper.getCameraOrientation(this)
+            val rotation = if (videoConfig.orientation == StreamOrientation.PORTRAIT) {
+                if (displayRot == 270) 270 else 90
+            } else {
+                if (displayRot == 180) 180 else 0
+            }
             val w = videoConfig.resolutionPreset.longEdge
             val h = videoConfig.resolutionPreset.shortEdge
 
@@ -554,6 +589,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             isStreamPrepared = videoOk && audioOk
 
             s.getGlInterface().apply {
+                setAspectRatioMode(AspectRatioMode.Adjust)
                 setIsStreamHorizontalFlip(videoConfig.mirrorHorizontal)
                 setIsPreviewHorizontalFlip(videoConfig.mirrorHorizontal)
                 setIsStreamVerticalFlip(videoConfig.mirrorVertical)
@@ -563,6 +599,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
 
             if (isSurfaceReady && isStreamPrepared) {
                 s.startPreview(binding.previewSurface)
+                val sw = binding.previewSurface.width
+                val sh = binding.previewSurface.height
+                if (sw > 0 && sh > 0) {
+                    s.getGlInterface().setPreviewResolution(sw, sh)
+                    s.getGlInterface().setPreviewIsPortrait(sh > sw)
+                }
                 syncCameraOrientationToDisplay()
                 applyOverlaysToGl()
             }
@@ -764,26 +806,38 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
-    private fun openCameraInputSheet() {
-        if (!::uvcSource.isInitialized) return
-        CameraInputBottomSheet.show(
+    private fun initStudioSettingsPanel() {
+        settingsPanel = StudioSettingsPanelController(
             context = this,
-            currentSource = currentCameraSource,
-            uvcState = uvcSource.state.value,
-            uvcSource = uvcSource,
-            pipConfig = pipConfig,
-            videoConfig = videoConfig,
-            isStreaming = stream?.isStreaming == true,
-            isFlashlightOn = isFlashlightOn,
-            callbacks = object : CameraInputBottomSheet.Callbacks {
-                override fun onSelectCameraSource(source: CameraSourceType) {
-                    switchCameraSource(source)
-                }
+            backdrop = binding.settingsOverlayBackdrop,
+            drawerPanel = binding.settingsDrawerPanel,
+            tvTitle = binding.tvSettingsPanelTitle,
+            btnClose = binding.btnCloseSettingsPanel,
+            tabRow = binding.settingsTabRow,
+            contentScroll = binding.settingsContentScroll,
+            contentContainer = binding.settingsContentContainer,
+            host = object : StudioSettingsPanelController.Host {
+                override fun getCurrentCameraSource() = currentCameraSource
+                override fun getUvcState() = if (::uvcSource.isInitialized) uvcSource.state.value else null
+                override fun getUvcSource() = if (::uvcSource.isInitialized) uvcSource else null
+                override fun getPipConfig() = pipConfig
+                override fun getVideoConfig() = videoConfig
+                override fun getAudioConfig() = audioConfig
+                override fun getOverlayState() = overlayState
+                override fun getDestinations() = destinations
+                override fun getYouTubeAuth() = youtubeOAuth
+                override fun getFacebookAuth() = facebookOAuth
+                override fun getOAuthManager() = oauthManager
+                override fun isStreamingNow() = stream?.isStreaming == true
+                override fun isFlashlightOn() = isFlashlightOn
+                override fun hasMediaProjection() = mediaProjection != null
+
+                override fun onSelectCameraSource(source: CameraSourceType) = switchCameraSource(source)
 
                 override fun onRefreshUsbDevices() {
                     if (currentCameraSource != CameraSourceType.USB_UVC) {
                         switchCameraSource(CameraSourceType.USB_UVC)
-                    } else {
+                    } else if (::uvcSource.isInitialized) {
                         uvcSource.refreshDeviceList()
                     }
                 }
@@ -792,14 +846,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     if (currentCameraSource != CameraSourceType.USB_UVC) {
                         switchCameraSource(CameraSourceType.USB_UVC)
                     }
-                    uvcSource.selectUsbDevice(device)
+                    if (::uvcSource.isInitialized) uvcSource.selectUsbDevice(device)
                 }
 
                 override fun onSelectUvcResolution(option: UvcResolutionOption) {
                     if (currentCameraSource != CameraSourceType.USB_UVC) {
                         switchCameraSource(CameraSourceType.USB_UVC)
                     }
-                    uvcSource.selectInputResolution(option)
+                    if (::uvcSource.isInitialized) uvcSource.selectInputResolution(option)
                 }
 
                 override fun onUpdatePipConfig(config: DualCameraPipConfig) {
@@ -813,7 +867,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     videoConfig = videoConfig.copy(orientation = orientation)
                     repository.saveVideoConfig(videoConfig)
                     applyActivityOrientation()
-                    prepareEncodersAndStartPreview()
+                    lifecycleScope.launch {
+                        delay(260L)
+                        prepareEncodersAndStartPreview()
+                    }
                 }
 
                 override fun onChangeManualRotation(degrees: Int) {
@@ -842,17 +899,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                         isFlashlightOn = enabled
                     }
                 }
-            }
-        )
-    }
 
-    private fun openDestinationsSheet() {
-        DestinationsBottomSheet.show(
-            context = this,
-            destinations = destinations,
-            youtubeAccountName = youtubeOAuth.accountName,
-            facebookAccountName = facebookOAuth.accountName,
-            callbacks = object : DestinationsBottomSheet.Callbacks {
                 override fun onToggleDestination(id: String, enabled: Boolean) {
                     val idx = destinations.indexOfFirst { it.id == id }
                     if (idx < 0) return
@@ -875,11 +922,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
 
                 override fun onSaveDestination(destination: StreamDestination) {
                     val idx = destinations.indexOfFirst { it.id == destination.id }
-                    if (idx >= 0) {
-                        destinations[idx] = destination
-                    } else {
-                        destinations.add(destination)
-                    }
+                    if (idx >= 0) destinations[idx] = destination else destinations.add(destination)
                     repository.saveDestinations(destinations)
                     renderPlatformBadges()
                     Toast.makeText(this@MainActivity, "${destination.name} disimpan", Toast.LENGTH_SHORT).show()
@@ -894,12 +937,176 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     updateLiveUiState()
                 }
 
-                override fun onOpenOAuthLogin() {
-                    openOAuthLoginSheet()
+                override fun onStartYouTubeNativeLogin() = startNativeGoogleYouTubeLogin()
+
+                override fun onStartYouTubeBrowserLogin(clientId: String) {
+                    youtubeOAuth = youtubeOAuth.copy(clientId = clientId)
+                    repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
+                    oauthManager.launchYouTubeOAuth(clientId)
+                }
+
+                override fun onCreateYouTubeLive(title: String, privacy: String) {
+                    Toast.makeText(this@MainActivity, "Membuat broadcast YouTube Live...", Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch {
+                        val res = oauthManager.createOrFetchYouTubeLiveStream(youtubeOAuth, title, privacy)
+                        res.onSuccess { created ->
+                            upsertPlatformDestination(
+                                platform = PlatformType.YOUTUBE,
+                                name = "YouTube: ${created.broadcastTitle.take(22)}",
+                                serverUrl = created.serverUrl,
+                                streamKey = created.streamKey
+                            )
+                            Toast.makeText(this@MainActivity, "YouTube Live siap! Stream Key otomatis terisi.", Toast.LENGTH_LONG).show()
+                            settingsPanel.refreshIfOpen()
+                        }.onFailure { err ->
+                            Toast.makeText(this@MainActivity, "Gagal membuat YouTube Live: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+
+                override fun onLogoutYouTube() {
+                    youtubeOAuth = OAuthProviderConfig(clientId = youtubeOAuth.clientId)
+                    repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
+                    Toast.makeText(this@MainActivity, "Logout YouTube selesai", Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onStartFacebookNativeLogin(appId: String) {
+                    facebookOAuth = facebookOAuth.copy(clientId = appId)
+                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
+                    val nativeIntent = oauthManager.buildFacebookNativeLoginIntent(appId)
+                    if (nativeIntent != null) {
+                        try {
+                            facebookNativeLoginLauncher.launch(nativeIntent)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Native Facebook App launch failed, falling back to WebView", e)
+                            onStartFacebookWebLogin(appId)
+                        }
+                    } else {
+                        onStartFacebookWebLogin(appId)
+                    }
+                }
+
+                override fun onStartFacebookWebLogin(appId: String) {
+                    facebookOAuth = facebookOAuth.copy(clientId = appId)
+                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
+                    val url = oauthManager.buildFacebookWebViewLoginUrl(appId)
+                    FacebookWebLoginDialog.show(this@MainActivity, url) { redirectUrl ->
+                        handleFacebookTokenCallbackUrl(redirectUrl)
+                    }
+                }
+
+                override fun onOpenFacebookLiveProducer() {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/live/producer")))
+                    }
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Salin Stream Key dari Facebook Live Producer lalu tempel di tab Platform → Edit Facebook.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+
+                override fun onCreateFacebookLive(title: String) {
+                    Toast.makeText(this@MainActivity, "Membuat siaran Facebook Live...", Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch {
+                        val res = oauthManager.createFacebookLiveVideo(facebookOAuth, title)
+                        res.onSuccess { created ->
+                            upsertPlatformDestination(
+                                platform = PlatformType.FACEBOOK,
+                                name = "Facebook: ${created.broadcastTitle.take(22)}",
+                                serverUrl = created.serverUrl,
+                                streamKey = created.streamKey
+                            )
+                            Toast.makeText(this@MainActivity, "Facebook Live siap! RTMPS Stream Key otomatis terisi.", Toast.LENGTH_LONG).show()
+                            settingsPanel.refreshIfOpen()
+                        }.onFailure { err ->
+                            Toast.makeText(this@MainActivity, "Gagal membuat Facebook Live: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+
+                override fun onLogoutFacebook() {
+                    facebookOAuth = OAuthProviderConfig(clientId = facebookOAuth.clientId)
+                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
+                    Toast.makeText(this@MainActivity, "Logout Facebook selesai", Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onUpdateOverlayState(newState: OverlayState) {
+                    overlayState = newState
+                    repository.saveOverlayState(newState)
+                    applyOverlaysToGl()
+                    updateQuickScoreboardVisibility()
+                    updateQuickScoreboardTexts()
+                }
+
+                override fun onPickLogoFromGallery() {
+                    logoPickerLauncher.launch(arrayOf("image/*"))
+                }
+
+                override fun onResetScoreboardTimer() = updateQuickScoreboardTexts()
+
+                override fun onSelectFilterPreset(preset: VideoFilterPreset) {
+                    overlayState = overlayState.copy(filterPreset = preset)
+                    applyOverlaysToGl()
+                }
+
+                override fun onUpdateAudioConfig(config: AudioEncoderConfig, requiresRestart: Boolean) {
+                    audioConfig = config
+                    repository.saveAudioConfig(config)
+                    audioMonitor.setStereoMode(config.stereo)
+                    updateActiveMicLabel()
+                    if (requiresRestart && stream?.isStreaming != true) {
+                        prepareEncodersAndStartPreview()
+                    }
+                }
+
+                override fun onSelectAudioDevice(device: AudioDeviceInfo?, label: String) {
+                    if (::microphoneSource.isInitialized) {
+                        microphoneSource.setPreferredDevice(device)
+                    }
+                    audioConfig = audioConfig.copy(
+                        preferredDeviceId = device?.id ?: -1,
+                        preferredDeviceName = label
+                    )
+                    repository.saveAudioConfig(audioConfig)
+                    updateActiveMicLabel()
+                }
+
+                override fun onSelectAudioInputMode(mode: AudioInputMode) {
+                    audioConfig = audioConfig.copy(inputMode = mode)
+                    repository.saveAudioConfig(audioConfig)
+                    applyAudioInputMode(mode)
+                }
+
+                override fun onGainChanged(gainPercent: Int) {
+                    if (::audioMonitor.isInitialized) audioMonitor.setGainPercent(gainPercent)
+                }
+
+                override fun onUpdateVideoConfig(config: VideoEncoderConfig, requiresPrepare: Boolean) {
+                    videoConfig = config
+                    repository.saveVideoConfig(config)
+                    if (requiresPrepare && stream?.isStreaming != true) {
+                        prepareEncodersAndStartPreview()
+                    }
+                }
+
+                override fun onBitrateChangedLive(bitrateKbps: Int) {
+                    val s = stream ?: return
+                    if (s.isStreaming) {
+                        runCatching { s.setVideoBitrateOnFly(bitrateKbps * 1000) }
+                    }
                 }
             }
         )
     }
+
+    private fun openCameraInputSheet() = settingsPanel.open(StudioTab.CAMERA)
+    private fun openDestinationsSheet() = settingsPanel.open(StudioTab.PLATFORMS)
+    private fun openOAuthLoginSheet() = settingsPanel.open(StudioTab.ACCOUNTS)
+    private fun openOverlaySheet() = settingsPanel.open(StudioTab.OVERLAY)
+    private fun openFilterSheet() = settingsPanel.open(StudioTab.FILTER)
+    private fun openAudioSheet() = settingsPanel.open(StudioTab.AUDIO)
+    private fun openEncoderSettingsSheet() = settingsPanel.open(StudioTab.ENCODER)
 
     private fun startNativeGoogleYouTubeLogin() {
         val requestedScopes = listOf(
@@ -963,128 +1170,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
-    private fun openOAuthLoginSheet() {
-        OAuthLoginBottomSheet.show(
-            context = this,
-            oauthManager = oauthManager,
-            youtubeAuth = youtubeOAuth,
-            facebookAuth = facebookOAuth,
-            callbacks = object : OAuthLoginBottomSheet.Callbacks {
-                override fun onStartYouTubeNativeLogin() {
-                    startNativeGoogleYouTubeLogin()
-                }
-
-                override fun onStartYouTubeBrowserLogin(clientId: String) {
-                    youtubeOAuth = youtubeOAuth.copy(clientId = clientId)
-                    repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
-                    oauthManager.launchYouTubeOAuth(clientId)
-                }
-
-                override fun onCreateYouTubeLive(title: String, privacy: String) {
-                    Toast.makeText(this@MainActivity, "Membuat broadcast YouTube Live...", Toast.LENGTH_SHORT).show()
-                    lifecycleScope.launch {
-                        val res = oauthManager.createOrFetchYouTubeLiveStream(youtubeOAuth, title, privacy)
-                        res.onSuccess { created ->
-                            upsertPlatformDestination(
-                                platform = PlatformType.YOUTUBE,
-                                name = "YouTube: ${created.broadcastTitle.take(22)}",
-                                serverUrl = created.serverUrl,
-                                streamKey = created.streamKey
-                            )
-                            Toast.makeText(
-                                this@MainActivity,
-                                "YouTube Live siap! Stream Key otomatis terisi.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }.onFailure { err ->
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Gagal membuat YouTube Live: ${err.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                }
-
-                override fun onLogoutYouTube() {
-                    youtubeOAuth = OAuthProviderConfig(clientId = youtubeOAuth.clientId)
-                    repository.saveOAuthConfig(OAUTH_YOUTUBE, youtubeOAuth)
-                    Toast.makeText(this@MainActivity, "Logout YouTube selesai", Toast.LENGTH_SHORT).show()
-                }
-
-                override fun onStartFacebookNativeLogin(appId: String) {
-                    facebookOAuth = facebookOAuth.copy(clientId = appId)
-                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
-                    val nativeIntent = oauthManager.buildFacebookNativeLoginIntent(appId)
-                    if (nativeIntent != null) {
-                        try {
-                            facebookNativeLoginLauncher.launch(nativeIntent)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Native Facebook App launch failed, falling back to WebView", e)
-                            onStartFacebookWebLogin(appId)
-                        }
-                    } else {
-                        onStartFacebookWebLogin(appId)
-                    }
-                }
-
-                override fun onStartFacebookWebLogin(appId: String) {
-                    facebookOAuth = facebookOAuth.copy(clientId = appId)
-                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
-                    val url = oauthManager.buildFacebookWebViewLoginUrl(appId)
-                    FacebookWebLoginDialog.show(this@MainActivity, url) { redirectUrl ->
-                        handleFacebookTokenCallbackUrl(redirectUrl)
-                    }
-                }
-
-                override fun onOpenFacebookLiveProducer() {
-                    runCatching {
-                        startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/live/producer"))
-                        )
-                    }
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Salin Stream Key dari Facebook Live Producer lalu tempel di menu Platform → Edit Facebook.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-
-                override fun onCreateFacebookLive(title: String) {
-                    Toast.makeText(this@MainActivity, "Membuat siaran Facebook Live...", Toast.LENGTH_SHORT).show()
-                    lifecycleScope.launch {
-                        val res = oauthManager.createFacebookLiveVideo(facebookOAuth, title)
-                        res.onSuccess { created ->
-                            upsertPlatformDestination(
-                                platform = PlatformType.FACEBOOK,
-                                name = "Facebook: ${created.broadcastTitle.take(22)}",
-                                serverUrl = created.serverUrl,
-                                streamKey = created.streamKey
-                            )
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Facebook Live siap! RTMPS Stream Key otomatis terisi.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }.onFailure { err ->
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Gagal membuat Facebook Live: ${err.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                }
-
-                override fun onLogoutFacebook() {
-                    facebookOAuth = OAuthProviderConfig(clientId = facebookOAuth.clientId)
-                    repository.saveOAuthConfig(OAUTH_FACEBOOK, facebookOAuth)
-                    Toast.makeText(this@MainActivity, "Logout Facebook selesai", Toast.LENGTH_SHORT).show()
-                }
-            }
-        )
-    }
-
     private fun upsertPlatformDestination(
         platform: PlatformType,
         name: String,
@@ -1112,109 +1197,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
         repository.saveDestinations(destinations)
         renderPlatformBadges()
-    }
-
-    private fun openOverlaySheet() {
-        OverlayBottomSheet.show(
-            context = this,
-            initialState = overlayState,
-            callbacks = object : OverlayBottomSheet.Callbacks {
-                override fun onUpdateOverlayState(newState: OverlayState) {
-                    overlayState = newState
-                    repository.saveOverlayState(newState)
-                    applyOverlaysToGl()
-                    updateQuickScoreboardVisibility()
-                    updateQuickScoreboardTexts()
-                }
-
-                override fun onPickLogoFromGallery() {
-                    logoPickerLauncher.launch(arrayOf("image/*"))
-                }
-
-                override fun onResetScoreboardTimer() {
-                    updateQuickScoreboardTexts()
-                }
-            }
-        )
-    }
-
-    private fun openFilterSheet() {
-        FilterBottomSheet.show(
-            context = this,
-            currentPreset = overlayState.filterPreset
-        ) { preset ->
-            overlayState = overlayState.copy(filterPreset = preset)
-            applyOverlaysToGl()
-            Toast.makeText(this, "Filter: ${preset.label}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun openAudioSheet() {
-        AudioBottomSheet.show(
-            context = this,
-            initialConfig = audioConfig,
-            isStreaming = stream?.isStreaming == true,
-            hasMediaProjection = mediaProjection != null,
-            callbacks = object : AudioBottomSheet.Callbacks {
-                override fun onUpdateAudioConfig(config: AudioEncoderConfig, requiresRestart: Boolean) {
-                    audioConfig = config
-                    repository.saveAudioConfig(config)
-                    audioMonitor.setStereoMode(config.stereo)
-                    updateActiveMicLabel()
-                    if (requiresRestart && stream?.isStreaming != true) {
-                        prepareEncodersAndStartPreview()
-                    }
-                }
-
-                override fun onSelectAudioDevice(device: AudioDeviceInfo?, label: String) {
-                    if (::microphoneSource.isInitialized) {
-                        microphoneSource.setPreferredDevice(device)
-                    }
-                    audioConfig = audioConfig.copy(
-                        preferredDeviceId = device?.id ?: -1,
-                        preferredDeviceName = label
-                    )
-                    repository.saveAudioConfig(audioConfig)
-                    updateActiveMicLabel()
-                }
-
-                override fun onSelectAudioInputMode(mode: AudioInputMode) {
-                    audioConfig = audioConfig.copy(inputMode = mode)
-                    repository.saveAudioConfig(audioConfig)
-                    applyAudioInputMode(mode)
-                }
-
-                override fun onGainChanged(gainPercent: Int) {
-                    if (::audioMonitor.isInitialized) {
-                        audioMonitor.setGainPercent(gainPercent)
-                    }
-                }
-            }
-        )
-    }
-
-    private fun openEncoderSettingsSheet() {
-        EncoderSettingsBottomSheet.show(
-            context = this,
-            initialConfig = videoConfig,
-            isStreaming = stream?.isStreaming == true,
-            callbacks = object : EncoderSettingsBottomSheet.Callbacks {
-                override fun onUpdateVideoConfig(config: VideoEncoderConfig, requiresPrepare: Boolean) {
-                    videoConfig = config
-                    repository.saveVideoConfig(config)
-                    if (requiresPrepare && stream?.isStreaming != true) {
-                        prepareEncodersAndStartPreview()
-                    }
-                }
-
-                override fun onBitrateChangedLive(bitrateKbps: Int) {
-                    val s = stream ?: return
-                    if (s.isStreaming) {
-                        runCatching { s.setVideoBitrateOnFly(bitrateKbps * 1000) }
-                    }
-                }
-            }
-        )
     }
 
     private fun toggleGoLive() {
@@ -1709,7 +1691,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        stream?.getGlInterface()?.setPreviewResolution(width, height)
+        val gl = stream?.getGlInterface() ?: return
+        gl.setAspectRatioMode(AspectRatioMode.Adjust)
+        gl.setPreviewResolution(width, height)
+        gl.setPreviewIsPortrait(height > width)
+        syncCameraOrientationToDisplay()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

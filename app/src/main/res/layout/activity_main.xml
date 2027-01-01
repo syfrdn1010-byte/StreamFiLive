@@ -42,7 +42,6 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <!-- LIVE Status Pill -->
                 <LinearLayout
                     android:id="@+id/liveStatusPill"
                     android:layout_width="wrap_content"
@@ -71,7 +70,6 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- REC Status Pill -->
                 <TextView
                     android:id="@+id/tvRecBadge"
                     android:layout_width="wrap_content"
@@ -88,7 +86,6 @@
                     android:textStyle="bold"
                     android:visibility="gone" />
 
-                <!-- Active Camera & USB Input Resolution Pill -->
                 <TextView
                     android:id="@+id/tvCameraInputBadge"
                     android:layout_width="wrap_content"
@@ -105,7 +102,6 @@
                     android:textSize="11sp"
                     android:textStyle="bold" />
 
-                <!-- Stream FPS & Bitrate Pill -->
                 <TextView
                     android:id="@+id/tvTelemetry"
                     android:layout_width="wrap_content"
@@ -120,7 +116,6 @@
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 
-                <!-- Platform Status Badges Container -->
                 <LinearLayout
                     android:id="@+id/platformBadgesContainer"
                     android:layout_width="wrap_content"
@@ -131,7 +126,7 @@
             </LinearLayout>
         </HorizontalScrollView>
 
-        <!-- Row 2: Hardware Monitor (CPU%, RAM%, GPU%, Suhu HP, Baterai) + Camera Stereo L/R Audio Meter -->
+        <!-- Row 2: Camera Stereo L/R Audio Meter + CPU/RAM/GPU/Temp/Battery HUD -->
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -144,7 +139,6 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <!-- Pro Camera-Style Stereo L/R Audio Level Meter (tappable to pick Mic Input) -->
                 <LinearLayout
                     android:id="@+id/audioMeterContainer"
                     android:layout_width="wrap_content"
@@ -175,7 +169,6 @@
                         android:layout_marginTop="2dp" />
                 </LinearLayout>
 
-                <!-- CPU / RAM / GPU / Temp / Battery Hardware Monitor HUD -->
                 <LinearLayout
                     android:id="@+id/hardwareStatsPill"
                     android:layout_width="wrap_content"
@@ -227,7 +220,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:fontFamily="monospace"
-                        android:text="TEMP 32°C"
+                        android:text="SUHU 32°C"
                         android:textColor="@color/accent_success"
                         android:textSize="10.5sp"
                         android:textStyle="bold" />
@@ -359,7 +352,6 @@
             android:gravity="center_horizontal"
             android:orientation="vertical">
 
-            <!-- USB / Camera / Screen Capture / Dual PiP -->
             <LinearLayout
                 android:id="@+id/btnDockCamera"
                 android:layout_width="60dp"
@@ -390,7 +382,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Platforms + OAuth Login -->
             <LinearLayout
                 android:id="@+id/btnDockPlatforms"
                 android:layout_width="60dp"
@@ -421,7 +412,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Overlays & Scoreboard -->
             <LinearLayout
                 android:id="@+id/btnDockOverlay"
                 android:layout_width="60dp"
@@ -451,7 +441,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Real-time Filters & Beauty -->
             <LinearLayout
                 android:id="@+id/btnDockFilter"
                 android:layout_width="60dp"
@@ -481,7 +470,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Audio Mixer & USB Mic -->
             <LinearLayout
                 android:id="@+id/btnDockAudio"
                 android:layout_width="60dp"
@@ -511,7 +499,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Encoder Settings -->
             <LinearLayout
                 android:id="@+id/btnDockSettings"
                 android:layout_width="60dp"
@@ -612,5 +599,106 @@
             android:padding="11dp"
             android:src="@drawable/ic_photo_camera" />
     </LinearLayout>
+
+    <!-- Full-Height Tabbed Studio Settings Drawer Overlay (Replaces cramped BottomSheet popups!) -->
+    <FrameLayout
+        android:id="@+id/settingsOverlayBackdrop"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#66000000"
+        android:clickable="true"
+        android:elevation="24dp"
+        android:focusable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <LinearLayout
+            android:id="@+id/settingsDrawerPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="end"
+            android:background="@color/studio_surface"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical">
+
+            <!-- Panel Header -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/studio_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="10dp">
+
+                <TextView
+                    android:id="@+id/tvSettingsPanelTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Studio Pengaturan"
+                    android:textColor="@color/text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCloseSettingsPanel"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:text="✕ Tutup"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Top Category Tab Strip (1-tap switching across all sections!) -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/studio_bg"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="8dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/settingsTabRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/studio_card_stroke" />
+
+            <!-- Spacious Scrollable Tab Content Area -->
+            <ScrollView
+                android:id="@+id/settingsContentScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true">
+
+                <LinearLayout
+                    android:id="@+id/settingsContentContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp" />
+            </ScrollView>
+        </LinearLayout>
+    </FrameLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
