@@ -238,6 +238,10 @@ data class LogoOverlayConfig(
     val enabled: Boolean = false,
     val imageUri: String? = null,
     val scalePercent: Int = 18,
+    val opacityPercent: Int = 100,
+    val useCustomPosition: Boolean = false,
+    val xPercent: Float = 75f,
+    val yPercent: Float = 5f,
     val position: OverlayPosition = OverlayPosition.TOP_RIGHT
 )
 

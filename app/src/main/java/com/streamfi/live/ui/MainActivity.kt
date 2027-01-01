@@ -29,6 +29,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
@@ -819,6 +820,69 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             )
             updateQuickScoreboardTexts()
         }
+
+        setupPreviewLogoDrag()
+    }
+
+    private var isDraggingLogo = false
+    private var logoDragOffsetX = 0f
+    private var logoDragOffsetY = 0f
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun setupPreviewLogoDrag() {
+        binding.previewSurface.setOnTouchListener { v, event ->
+            if (!overlayState.logoOverlay.enabled) return@setOnTouchListener false
+            val w = v.width.toFloat()
+            val h = v.height.toFloat()
+            if (w <= 0f || h <= 0f) return@setOnTouchListener false
+
+            val touchXPct = (event.x / w) * 100f
+            val touchYPct = (event.y / h) * 100f
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val bounds = overlayManager.getLogoBoundsPercent() ?: return@setOnTouchListener false
+                    val bx = bounds[0]
+                    val by = bounds[1]
+                    val bw = bounds[2]
+                    val bh = bounds[3]
+                    val pad = 8f // Generous hit area so logo is easy to grab with finger
+                    if (touchXPct in (bx - pad)..(bx + bw + pad) &&
+                        touchYPct in (by - pad)..(by + bh + pad)
+                    ) {
+                        isDraggingLogo = true
+                        logoDragOffsetX = touchXPct - bx
+                        logoDragOffsetY = touchYPct - by
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!isDraggingLogo) return@setOnTouchListener false
+                    val bounds = overlayManager.getLogoBoundsPercent()
+                    val bw = bounds?.get(2) ?: overlayState.logoOverlay.scalePercent.toFloat()
+                    val bh = bounds?.get(3) ?: 12f
+                    val newX = (touchXPct - logoDragOffsetX).coerceIn(0f, (100f - bw).coerceAtLeast(0f))
+                    val newY = (touchYPct - logoDragOffsetY).coerceIn(0f, (100f - bh).coerceAtLeast(0f))
+                    val updatedLogo = overlayState.logoOverlay.copy(
+                        useCustomPosition = true,
+                        xPercent = newX,
+                        yPercent = newY
+                    )
+                    overlayState = overlayState.copy(logoOverlay = updatedLogo)
+                    overlayManager.updateLogoTransform(updatedLogo)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!isDraggingLogo) return@setOnTouchListener false
+                    isDraggingLogo = false
+                    repository.saveOverlayState(overlayState)
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun initStudioSettingsPanel() {
@@ -1061,6 +1125,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     applyOverlaysToGl()
                     updateQuickScoreboardVisibility()
                     updateQuickScoreboardTexts()
+                }
+
+                override fun onUpdateLogoTransformLive(logo: LogoOverlayConfig) {
+                    val wasEnabled = overlayState.logoOverlay.enabled
+                    overlayState = overlayState.copy(logoOverlay = logo)
+                    repository.saveOverlayState(overlayState)
+                    if (wasEnabled && logo.enabled) {
+                        overlayManager.updateLogoTransform(logo)
+                    } else {
+                        applyOverlaysToGl()
+                    }
                 }
 
                 override fun onPickLogoFromGallery() {

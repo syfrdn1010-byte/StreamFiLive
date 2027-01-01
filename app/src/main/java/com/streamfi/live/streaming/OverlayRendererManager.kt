@@ -30,8 +30,43 @@ class OverlayRendererManager(private val context: Context) {
     private val clockFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private var lastFilterCount = 0
+    private var lastLogoX = 75f
+    private var lastLogoY = 5f
+    private var lastLogoW = 18f
+    private var lastLogoH = 12f
+    private var lastLogoAspect = 0.6f
 
     fun getActiveFilterCount(): Int = lastFilterCount
+
+    fun getLogoBoundsPercent(): FloatArray? {
+        if (logoFilter == null) return null
+        return floatArrayOf(lastLogoX, lastLogoY, lastLogoW, lastLogoH)
+    }
+
+    /**
+     * Ultra-fast in-place update for logo drag, scale, and opacity without rebuilding OpenGL filters.
+     */
+    fun updateLogoTransform(logo: LogoOverlayConfig) {
+        val f = logoFilter ?: return
+        if (!logo.enabled) return
+        runCatching {
+            val wPct = logo.scalePercent.toFloat().coerceIn(8f, 45f)
+            val hPct = (wPct * lastLogoAspect * 1.4f).coerceIn(6f, 45f)
+            val pos = if (logo.useCustomPosition) {
+                logo.xPercent.coerceIn(0f, (100f - wPct).coerceAtLeast(0f)) to
+                    logo.yPercent.coerceIn(0f, (100f - hPct).coerceAtLeast(0f))
+            } else {
+                computeSafePosition(logo.position, wPct, hPct)
+            }
+            f.setScale(wPct, hPct)
+            f.setPosition(pos.first, pos.second)
+            f.setAlpha((logo.opacityPercent / 100f).coerceIn(0.05f, 1f))
+            lastLogoX = pos.first
+            lastLogoY = pos.second
+            lastLogoW = wPct
+            lastLogoH = hPct
+        }
+    }
 
     /**
      * Rebuilds the OpenGL filter chain cleanly in deterministic z-order:
@@ -80,12 +115,22 @@ class OverlayRendererManager(private val context: Context) {
                     val f = ImageObjectFilterRender()
                     glInterface.addFilter(f)
                     f.setImage(bmp)
-                    val wPct = state.logoOverlay.scalePercent.toFloat().coerceIn(8f, 40f)
-                    val aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1).toFloat()
-                    val hPct = (wPct * aspect * 1.4f).coerceIn(6f, 40f)
+                    val wPct = state.logoOverlay.scalePercent.toFloat().coerceIn(8f, 45f)
+                    lastLogoAspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1).toFloat()
+                    val hPct = (wPct * lastLogoAspect * 1.4f).coerceIn(6f, 45f)
                     f.setScale(wPct, hPct)
-                    val pos = computeSafePosition(state.logoOverlay.position, wPct, hPct)
+                    val pos = if (state.logoOverlay.useCustomPosition) {
+                        state.logoOverlay.xPercent.coerceIn(0f, (100f - wPct).coerceAtLeast(0f)) to
+                            state.logoOverlay.yPercent.coerceIn(0f, (100f - hPct).coerceAtLeast(0f))
+                    } else {
+                        computeSafePosition(state.logoOverlay.position, wPct, hPct)
+                    }
                     f.setPosition(pos.first, pos.second)
+                    f.setAlpha((state.logoOverlay.opacityPercent / 100f).coerceIn(0.05f, 1f))
+                    lastLogoX = pos.first
+                    lastLogoY = pos.second
+                    lastLogoW = wPct
+                    lastLogoH = hPct
                     logoFilter = f
                     count++
                 }

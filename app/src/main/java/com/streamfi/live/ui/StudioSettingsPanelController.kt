@@ -106,6 +106,7 @@ class StudioSettingsPanelController(
         fun onLogoutFacebook()
 
         fun onUpdateOverlayState(newState: OverlayState)
+        fun onUpdateLogoTransformLive(logo: LogoOverlayConfig)
         fun onPickLogoFromGallery()
         fun onResetScoreboardTimer()
         fun onSelectFilterPreset(preset: VideoFilterPreset)
@@ -659,39 +660,29 @@ class StudioSettingsPanelController(
         val oauthManager = host.getOAuthManager()
         val ytAuth = host.getYouTubeAuth()
         val fbAuth = host.getFacebookAuth()
-        val sha1 = oauthManager.getAndroidSha1Fingerprint()
-        val fbKeyHash = oauthManager.getFacebookKeyHash()
         val hasFbApp = oauthManager.buildFacebookNativeLoginIntent(fbAuth.clientId.ifBlank { "0" }) != null
 
-        // YouTube
-        root.addView(sectionHeader(context, "YouTube Live (Google Account Picker)"))
+        // YouTube (Clean 1-tap Login button only — no SHA-1 clutter)
+        root.addView(sectionHeader(context, "YouTube Live"))
         val ytCard = cardBox(context)
-        ytCard.addView(TextView(context).apply {
-            text = if (ytAuth.isConnected) "● Terhubung: ${ytAuth.accountName}"
-            else "Pilih akun Gmail di HP tanpa buka browser."
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(
-                ContextCompat.getColor(
-                    context,
-                    if (ytAuth.isConnected) R.color.accent_success else R.color.text_primary
-                )
-            )
-        })
         if (!ytAuth.isConnected) {
-            ytCard.addView(TextView(context).apply {
-                text = "SHA-1 Permanen (tap salin): $sha1"
-                textSize = 11f
-                setTextColor(ContextCompat.getColor(context, R.color.accent_usb))
-                setPadding(0, context.dp(6), 0, context.dp(8))
-                setOnClickListener { copyToClipboard("SHA-1", sha1) }
-            })
             ytCard.addView(MaterialButton(context).apply {
-                text = "Pilih Akun Google / YouTube (Pop-up HP)"
+                text = "Login dengan Google / YouTube"
                 setBackgroundColor(ContextCompat.getColor(context, R.color.platform_youtube))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
                 setOnClickListener { host.onStartYouTubeNativeLogin() }
             })
         } else {
+            ytCard.addView(TextView(context).apply {
+                text = "● Terhubung: ${ytAuth.accountName}"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(context, R.color.accent_success))
+                setPadding(0, 0, 0, context.dp(6))
+            })
             val etTitle = EditText(context).apply {
                 hint = "Judul Live YouTube"
                 setText("StreamFi Live USB HD")
@@ -897,9 +888,14 @@ class StudioSettingsPanelController(
         sbCard.addView(sbRow)
         root.addView(sbCard)
 
-        root.addView(sectionHeader(context, "Logo Watermark & Jam"))
+        root.addView(sectionHeader(context, "Logo / Watermark (Bisa Digeser & Opacity)"))
         val extraCard = cardBox(context)
-        extraCard.addView(switchRow(context, "Logo Watermark", state.logoOverlay.enabled) { checked ->
+        extraCard.addView(switchRow(
+            context,
+            "Tampilkan Logo Watermark",
+            state.logoOverlay.enabled,
+            "Tips: Sentuh & geser logo langsung dengan jari di layar preview!"
+        ) { checked ->
             state = state.copy(logoOverlay = state.logoOverlay.copy(enabled = checked))
             host.onUpdateOverlayState(state)
         })
@@ -907,6 +903,87 @@ class StudioSettingsPanelController(
             text = "Pilih Logo PNG/JPG dari Galeri"
             setOnClickListener { host.onPickLogoFromGallery() }
         })
+
+        extraCard.addView(sliderRow(
+            context,
+            "Opacity / Transparansi Logo",
+            state.logoOverlay.opacityPercent.toFloat(),
+            10f,
+            100f,
+            5f
+        ) { v ->
+            val updatedLogo = state.logoOverlay.copy(opacityPercent = v.toInt())
+            state = state.copy(logoOverlay = updatedLogo)
+            host.onUpdateLogoTransformLive(updatedLogo)
+        })
+
+        extraCard.addView(sliderRow(
+            context,
+            "Ukuran Logo",
+            state.logoOverlay.scalePercent.toFloat(),
+            8f,
+            45f,
+            1f
+        ) { v ->
+            val updatedLogo = state.logoOverlay.copy(scalePercent = v.toInt())
+            state = state.copy(logoOverlay = updatedLogo)
+            host.onUpdateLogoTransformLive(updatedLogo)
+        })
+
+        extraCard.addView(TextView(context).apply {
+            text = "Posisi Cepat:"
+            textSize = 11.5f
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            setPadding(0, context.dp(6), 0, context.dp(2))
+        })
+        val posGroup = ChipGroup(context).apply {
+            isSingleSelection = true
+        }
+        OverlayPosition.entries.forEach { pos ->
+            posGroup.addView(Chip(context).apply {
+                text = pos.label
+                isCheckable = true
+                isChecked = !state.logoOverlay.useCustomPosition && state.logoOverlay.position == pos
+                setOnClickListener {
+                    val updatedLogo = state.logoOverlay.copy(
+                        useCustomPosition = false,
+                        position = pos,
+                        xPercent = pos.xPercent,
+                        yPercent = pos.yPercent
+                    )
+                    state = state.copy(logoOverlay = updatedLogo)
+                    host.onUpdateLogoTransformLive(updatedLogo)
+                }
+            })
+        }
+        extraCard.addView(posGroup)
+
+        extraCard.addView(sliderRow(
+            context,
+            "Geser Horizontal (Kiri ↔ Kanan)",
+            state.logoOverlay.xPercent.coerceIn(0f, 90f),
+            0f,
+            90f,
+            1f
+        ) { x ->
+            val updatedLogo = state.logoOverlay.copy(useCustomPosition = true, xPercent = x)
+            state = state.copy(logoOverlay = updatedLogo)
+            host.onUpdateLogoTransformLive(updatedLogo)
+        })
+
+        extraCard.addView(sliderRow(
+            context,
+            "Geser Vertikal (Atas ↔ Bawah)",
+            state.logoOverlay.yPercent.coerceIn(0f, 90f),
+            0f,
+            90f,
+            1f
+        ) { y ->
+            val updatedLogo = state.logoOverlay.copy(useCustomPosition = true, yPercent = y)
+            state = state.copy(logoOverlay = updatedLogo)
+            host.onUpdateLogoTransformLive(updatedLogo)
+        })
+
         extraCard.addView(switchRow(context, "Jam Digital Live (HH:mm:ss)", state.clockOverlay.enabled) { checked ->
             state = state.copy(clockOverlay = state.clockOverlay.copy(enabled = checked))
             host.onUpdateOverlayState(state)

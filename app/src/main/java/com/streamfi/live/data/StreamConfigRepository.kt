@@ -212,6 +212,10 @@ class StreamConfigRepository(context: Context) {
                 enabled = prefs.getBoolean(KEY_OV_LOGO_ON, false),
                 imageUri = prefs.getString(KEY_OV_LOGO_URI, null),
                 scalePercent = prefs.getInt(KEY_OV_LOGO_SCALE, 18),
+                opacityPercent = prefs.getInt(KEY_OV_LOGO_OPACITY, 100),
+                useCustomPosition = prefs.getBoolean(KEY_OV_LOGO_CUSTOM_POS, false),
+                xPercent = prefs.getFloat(KEY_OV_LOGO_X, 75f),
+                yPercent = prefs.getFloat(KEY_OV_LOGO_Y, 5f),
                 position = runCatching {
                     OverlayPosition.valueOf(
                         prefs.getString(KEY_OV_LOGO_POS, OverlayPosition.TOP_RIGHT.name)!!
@@ -248,6 +252,10 @@ class StreamConfigRepository(context: Context) {
             .putBoolean(KEY_OV_LOGO_ON, state.logoOverlay.enabled)
             .putString(KEY_OV_LOGO_URI, state.logoOverlay.imageUri)
             .putInt(KEY_OV_LOGO_SCALE, state.logoOverlay.scalePercent)
+            .putInt(KEY_OV_LOGO_OPACITY, state.logoOverlay.opacityPercent)
+            .putBoolean(KEY_OV_LOGO_CUSTOM_POS, state.logoOverlay.useCustomPosition)
+            .putFloat(KEY_OV_LOGO_X, state.logoOverlay.xPercent)
+            .putFloat(KEY_OV_LOGO_Y, state.logoOverlay.yPercent)
             .putString(KEY_OV_LOGO_POS, state.logoOverlay.position.name)
             .putBoolean(KEY_OV_SCORE_ON, state.scoreboard.enabled)
             .putString(KEY_OV_SCORE_TITLE, state.scoreboard.matchTitle)
@@ -322,6 +330,10 @@ class StreamConfigRepository(context: Context) {
         private const val KEY_OV_LOGO_ON = "ov_logo_on"
         private const val KEY_OV_LOGO_URI = "ov_logo_uri"
         private const val KEY_OV_LOGO_SCALE = "ov_logo_scale"
+        private const val KEY_OV_LOGO_OPACITY = "ov_logo_opacity"
+        private const val KEY_OV_LOGO_CUSTOM_POS = "ov_logo_custom_pos"
+        private const val KEY_OV_LOGO_X = "ov_logo_x"
+        private const val KEY_OV_LOGO_Y = "ov_logo_y"
         private const val KEY_OV_LOGO_POS = "ov_logo_pos"
         private const val KEY_OV_SCORE_ON = "ov_score_on"
         private const val KEY_OV_SCORE_TITLE = "ov_score_title"
