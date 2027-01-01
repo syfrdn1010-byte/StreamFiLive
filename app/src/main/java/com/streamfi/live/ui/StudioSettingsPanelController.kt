@@ -209,16 +209,25 @@ class StudioSettingsPanelController(
     }
 
     private fun renderActiveTabContent() {
-        tvTitle.text = activeTab.headerTitle
+        tvTitle.text = "${activeTab.headerTitle}  •  v${com.streamfi.live.BuildConfig.VERSION_NAME}"
         contentContainer.removeAllViews()
-        when (activeTab) {
-            StudioTab.CAMERA -> buildCameraTab(contentContainer)
-            StudioTab.PLATFORMS -> buildPlatformsTab(contentContainer)
-            StudioTab.ACCOUNTS -> buildAccountsTab(contentContainer)
-            StudioTab.OVERLAY -> buildOverlayTab(contentContainer)
-            StudioTab.FILTER -> buildFilterTab(contentContainer)
-            StudioTab.AUDIO -> buildAudioTab(contentContainer)
-            StudioTab.ENCODER -> buildEncoderTab(contentContainer)
+        try {
+            when (activeTab) {
+                StudioTab.CAMERA -> buildCameraTab(contentContainer)
+                StudioTab.PLATFORMS -> buildPlatformsTab(contentContainer)
+                StudioTab.ACCOUNTS -> buildAccountsTab(contentContainer)
+                StudioTab.OVERLAY -> buildOverlayTab(contentContainer)
+                StudioTab.FILTER -> buildFilterTab(contentContainer)
+                StudioTab.AUDIO -> buildAudioTab(contentContainer)
+                StudioTab.ENCODER -> buildEncoderTab(contentContainer)
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("StudioSettingsPanel", "Error rendering tab $activeTab", e)
+            contentContainer.addView(TextView(context).apply {
+                text = "Gagal memuat tab ${activeTab.title}: ${e.message}"
+                setTextColor(ContextCompat.getColor(context, R.color.accent_live))
+                textSize = 13f
+            })
         }
     }
 

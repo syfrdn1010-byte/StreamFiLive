@@ -157,18 +157,32 @@ internal object DialogUiHelper {
         header.addView(tvVal)
         box.addView(header)
 
+        val effectiveStep = if (step > 0f) step else 1f
+        val totalSteps = kotlin.math.round((max - min) / effectiveStep).toInt().coerceAtLeast(1)
         val clamped = value.coerceIn(min, max)
-        val slider = Slider(context).apply {
-            valueFrom = min
-            valueTo = max
-            if (step > 0f) stepSize = step
-            this.value = clamped
-            addOnChangeListener { _, v, fromUser ->
-                tvVal.text = valueFormatter(v)
-                if (fromUser) onChanged(v)
-            }
+        val initialProgress = kotlin.math.round((clamped - min) / effectiveStep).toInt().coerceIn(0, totalSteps)
+        val snapped = (min + initialProgress * effectiveStep).coerceIn(min, max)
+        tvVal.text = valueFormatter(snapped)
+
+        val accent = ContextCompat.getColor(context, R.color.accent_usb)
+        val seekBar = android.widget.SeekBar(context).apply {
+            this.max = totalSteps
+            this.progress = initialProgress
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+            setPadding(context.dp(4), context.dp(6), context.dp(4), context.dp(6))
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val v = (min + progress * effectiveStep).coerceIn(min, max)
+                    tvVal.text = valueFormatter(v)
+                    if (fromUser) onChanged(v)
+                }
+
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
+            })
         }
-        box.addView(slider)
+        box.addView(seekBar)
         return box
     }
 }
