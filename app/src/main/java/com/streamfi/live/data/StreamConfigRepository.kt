@@ -167,8 +167,11 @@ class StreamConfigRepository(context: Context) {
     }
 
     fun loadOAuthConfig(provider: String): OAuthProviderConfig {
+        val defaultClientId = if (provider == "facebook") DEFAULT_FACEBOOK_APP_ID else ""
+        val savedClientId = prefs.getString("oauth_${provider}_cid", null)
+            ?.takeIf { it.isNotBlank() } ?: defaultClientId
         return OAuthProviderConfig(
-            clientId = prefs.getString("oauth_${provider}_cid", "") ?: "",
+            clientId = savedClientId,
             accessToken = prefs.getString("oauth_${provider}_tok", "") ?: "",
             refreshToken = prefs.getString("oauth_${provider}_ref", "") ?: "",
             accountName = prefs.getString("oauth_${provider}_name", "") ?: "",
@@ -286,6 +289,7 @@ class StreamConfigRepository(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "streamfi_live_prefs"
+        const val DEFAULT_FACEBOOK_APP_ID = "969943182751957"
         private const val KEY_DESTINATIONS = "destinations_json"
         private const val KEY_VIDEO_PRESET = "video_preset"
         private const val KEY_VIDEO_FPS = "video_fps"

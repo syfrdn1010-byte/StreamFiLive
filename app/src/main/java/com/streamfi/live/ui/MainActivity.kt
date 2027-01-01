@@ -485,6 +485,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
 
         val initialVideoSource = if (currentCameraSource == CameraSourceType.USB_UVC) uvcSource else camera2Source
         stream = MultiDestinationStream(this, initialVideoSource, microphoneSource, this).apply {
+            getGlInterface().autoHandleOrientation = (videoConfig.manualRotationOffset == 0)
+            getGlInterface().setAspectRatioMode(AspectRatioMode.Adjust)
             setFpsListener { fps -> currentFps = fps }
         }
 
@@ -503,13 +505,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
     }
 
     private fun applyActivityOrientation() {
-        val target = if (videoConfig.orientation == StreamOrientation.PORTRAIT) {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
-        if (requestedOrientation != target) {
-            requestedOrientation = target
+        // Allow phone to rotate naturally between Portrait & Landscape so camera & UI stay 100% synced
+        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_FULL_USER) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         }
     }
 
@@ -518,7 +516,24 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         if (::settingsPanel.isInitialized) {
             settingsPanel.updatePanelWidthForOrientation()
         }
-        syncCameraOrientationToDisplay()
+        val newOrientation = if (newConfig.orientation == Configuration.ORIENTATION_PORTRAIT) {
+            StreamOrientation.PORTRAIT
+        } else {
+            StreamOrientation.LANDSCAPE
+        }
+        if (videoConfig.orientation != newOrientation) {
+            videoConfig = videoConfig.copy(orientation = newOrientation)
+            repository.saveVideoConfig(videoConfig)
+        }
+        val s = stream ?: return
+        if (!s.isStreaming && !s.isRecording) {
+            // Re-prepare encoder dimensions to match the new Portrait / Landscape screen cleanly
+            binding.previewSurface.post {
+                prepareEncodersAndStartPreview()
+            }
+        } else {
+            syncCameraOrientationToDisplay()
+        }
     }
 
     private fun syncCameraOrientationToDisplay() {
@@ -530,18 +545,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         val extra = videoConfig.manualRotationOffset
         when (currentCameraSource) {
             CameraSourceType.PHONE_BACK, CameraSourceType.PHONE_FRONT -> {
-                val displayCamRot = CameraHelper.getCameraOrientation(this)
-                val uiOri = if (displayCamRot == 0) 270 else displayCamRot - 90
-                val isPort = uiOri == 0 || uiOri == 180
-                gl.autoHandleOrientation = (extra == 0)
-                gl.setCameraOrientation((uiOri + extra) % 360)
-                gl.setIsPortrait(isPort)
-                gl.setRotation(0)
+                if (extra == 0) {
+                    // Let RootEncoder's built-in SensorRotationManager keep camera & preview 100% upright & proportional
+                    gl.autoHandleOrientation = true
+                    gl.setRotation(0)
+                } else {
+                    gl.autoHandleOrientation = false
+                    gl.setRotation(extra % 360)
+                }
             }
             CameraSourceType.USB_UVC, CameraSourceType.SCREEN_CAPTURE -> {
                 gl.autoHandleOrientation = false
-                val isPortStream = videoConfig.orientation == StreamOrientation.PORTRAIT
-                gl.setIsPortrait(isPortStream)
                 gl.setRotation(extra % 360)
             }
         }
@@ -558,13 +572,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             s.setVideoCodec(videoCodec)
             s.setAudioCodec(AudioCodec.AAC)
 
-            // Match encoder rotation to actual display rotation so camera & screen are 100% synced and never squished!
-            val displayRot = CameraHelper.getCameraOrientation(this)
-            val rotation = if (videoConfig.orientation == StreamOrientation.PORTRAIT) {
-                if (displayRot == 270) 270 else 90
-            } else {
-                if (displayRot == 180) 180 else 0
+            // Always match encoder rotation to actual current display orientation (90 = Portrait, 0 = Landscape)
+            val isDisplayPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            val rotation = if (isDisplayPortrait) 90 else 0
+            val syncedOrientation = if (isDisplayPortrait) StreamOrientation.PORTRAIT else StreamOrientation.LANDSCAPE
+            if (videoConfig.orientation != syncedOrientation) {
+                videoConfig = videoConfig.copy(orientation = syncedOrientation)
             }
+
             val w = videoConfig.resolutionPreset.longEdge
             val h = videoConfig.resolutionPreset.shortEdge
 
@@ -603,9 +618,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 val sh = binding.previewSurface.height
                 if (sw > 0 && sh > 0) {
                     s.getGlInterface().setPreviewResolution(sw, sh)
-                    s.getGlInterface().setPreviewIsPortrait(sh > sw)
                 }
-                syncCameraOrientationToDisplay()
                 applyOverlaysToGl()
             }
             updateCameraInputBadge()
@@ -866,7 +879,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 override fun onChangeOrientation(orientation: StreamOrientation) {
                     videoConfig = videoConfig.copy(orientation = orientation)
                     repository.saveVideoConfig(videoConfig)
-                    applyActivityOrientation()
+                    requestedOrientation = if (orientation == StreamOrientation.PORTRAIT) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
                     lifecycleScope.launch {
                         delay(260L)
                         prepareEncodersAndStartPreview()
@@ -1694,8 +1711,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         val gl = stream?.getGlInterface() ?: return
         gl.setAspectRatioMode(AspectRatioMode.Adjust)
         gl.setPreviewResolution(width, height)
-        gl.setPreviewIsPortrait(height > width)
-        syncCameraOrientationToDisplay()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
