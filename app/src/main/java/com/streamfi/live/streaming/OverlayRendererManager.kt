@@ -19,10 +19,20 @@ import java.util.Locale
 class OverlayRendererManager(private val context: Context) {
 
     private var colorFilter: BaseFilterRender? = null
+    private var transitionFilter: ImageObjectFilterRender? = null
     private var textBannerFilter: ImageObjectFilterRender? = null
     private var logoFilter: ImageObjectFilterRender? = null
     private var scoreboardFilter: ImageObjectFilterRender? = null
     private var clockFilter: ImageObjectFilterRender? = null
+
+    private val transparentPixel: Bitmap by lazy {
+        Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.TRANSPARENT) }
+    }
+    private val blackTransitionBitmap: Bitmap by lazy {
+        Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+    }
+    private var activeTransitionBitmap: Bitmap? = null
+    private var activeTransitionAlpha: Float = 0f
 
     private var cachedLogoUri: String? = null
     private var cachedLogoBitmap: Bitmap? = null
@@ -44,6 +54,47 @@ class OverlayRendererManager(private val context: Context) {
     fun getLogoBoundsPercent(): FloatArray? {
         if (logoFilter == null) return null
         return floatArrayOf(lastLogoX, lastLogoY, lastLogoW, lastLogoH)
+    }
+
+    /**
+     * Pins an outgoing frame bitmap full-screen over the incoming video source (below broadcast overlays)
+     * to hide hardware camera switch latency and drive smooth crossfade / dissolve transitions.
+     */
+    fun showTransitionBitmap(bitmap: Bitmap, alpha: Float = 1f) {
+        if (bitmap.isRecycled) return
+        val clamped = alpha.coerceIn(0f, 1f)
+        activeTransitionBitmap = bitmap
+        activeTransitionAlpha = clamped
+        val tf = transitionFilter ?: return
+        runCatching {
+            tf.setImage(bitmap)
+            tf.setScale(100f, 100f)
+            tf.setPosition(0f, 0f)
+            tf.setAlpha(clamped)
+        }
+    }
+
+    fun showBlackTransition(alpha: Float) {
+        showTransitionBitmap(blackTransitionBitmap, alpha)
+    }
+
+    fun updateTransitionAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(0f, 1f)
+        activeTransitionAlpha = clamped
+        val tf = transitionFilter ?: return
+        runCatching {
+            tf.setAlpha(clamped)
+        }
+    }
+
+    fun clearTransitionOverlay() {
+        activeTransitionBitmap = null
+        activeTransitionAlpha = 0f
+        val tf = transitionFilter ?: return
+        runCatching {
+            tf.setAlpha(0f)
+            tf.setImage(transparentPixel)
+        }
     }
 
     /**
@@ -80,11 +131,12 @@ class OverlayRendererManager(private val context: Context) {
     /**
      * Rebuilds the OpenGL filter chain cleanly in deterministic z-order:
      * 1. Color / Beauty Filter
-     * 2. Dual-Camera Picture-in-Picture (Phone Cam over USB Webcam / Screen Capture)
-     * 3. Logo Watermark
-     * 4. Lower-Third Text Banner
-     * 5. Live Scoreboard
-     * 6. Live Clock Badge
+     * 2. Seamless Transition Layer (full-screen crossfade/dip-to-black — stays below overlays)
+     * 3. Dual-Camera Picture-in-Picture (Phone Cam over USB Webcam / Screen Capture)
+     * 4. Logo Watermark
+     * 5. Lower-Third Text Banner
+     * 6. Live Scoreboard
+     * 7. Live Clock Badge
      */
     fun applyFullState(
         glInterface: GlStreamInterface,
@@ -102,6 +154,7 @@ class OverlayRendererManager(private val context: Context) {
             pipManager?.stopCamera()
             glInterface.clearFilters()
             colorFilter = null
+            transitionFilter = null
             textBannerFilter = null
             logoFilter = null
             scoreboardFilter = null
@@ -115,14 +168,29 @@ class OverlayRendererManager(private val context: Context) {
                 count++
             }
 
-            // 2. Dual-Camera Picture-in-Picture
+            // 2. Always-ready Seamless Transition Layer (preserves active fade if rebuilt mid-transition)
+            val tf = ImageObjectFilterRender()
+            glInterface.addFilter(tf)
+            val activeBmp = activeTransitionBitmap?.takeIf { !it.isRecycled }
+            if (activeBmp != null && activeTransitionAlpha > 0f) {
+                tf.setImage(activeBmp)
+                tf.setAlpha(activeTransitionAlpha)
+            } else {
+                tf.setImage(transparentPixel)
+                tf.setAlpha(0f)
+            }
+            tf.setScale(100f, 100f)
+            tf.setPosition(0f, 0f)
+            transitionFilter = tf
+
+            // 3. Dual-Camera Picture-in-Picture
             if (allowPip && pipConfig.enabled && pipManager != null) {
                 val pipFilter = pipManager.createPipFilter(pipConfig)
                 glInterface.addFilter(pipFilter)
                 count++
             }
 
-            // 3. Logo Watermark (aspect-ratio locked for both Portrait & Landscape)
+            // 4. Logo Watermark (aspect-ratio locked for both Portrait & Landscape)
             if (state.logoOverlay.enabled) {
                 val bmp = loadLogoBitmap(state.logoOverlay.imageUri)
                 if (bmp != null) {

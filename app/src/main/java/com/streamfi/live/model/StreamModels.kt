@@ -84,7 +84,75 @@ enum class CameraSourceType(val label: String) {
     USB_UVC("USB Webcam (UVC)"),
     PHONE_BACK("Kamera Belakang HP"),
     PHONE_FRONT("Kamera Depan HP"),
+    LOCAL_VIDEO("Video Lokal (MP4/MOV)"),
+    LOCAL_PHOTO("Foto / Gambar"),
     SCREEN_CAPTURE("Screen Capture (Live Game)")
+}
+
+enum class SwitcherSourceKind(val shortTag: String) {
+    UVC_CAMERA("UVC"),
+    PHONE_BACK("CAM"),
+    PHONE_FRONT("CAM"),
+    LOCAL_VIDEO("VID"),
+    LOCAL_PHOTO("IMG"),
+    SCREEN_CAPTURE("SCR")
+}
+
+enum class TransitionType(val label: String, val shortLabel: String) {
+    CUT("Cut (Instan)", "CUT"),
+    FADE("Fade / Dissolve", "FADE"),
+    DIP_TO_BLACK("Dip to Black", "DIP")
+}
+
+enum class MediaScaleMode(val label: String) {
+    FIT("Fit (Utuh)"),
+    FILL_CROP("Fill (Penuh)")
+}
+
+data class SwitcherInputItem(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val kind: SwitcherSourceKind,
+    val mediaUri: String? = null,
+    val usbDeviceId: Int? = null,
+    val usbDeviceName: String? = null,
+    val loopVideo: Boolean = true,
+    val videoVolumePercent: Int = 100,
+    val scaleMode: MediaScaleMode = MediaScaleMode.FIT,
+    val durationMs: Long = 0L,
+    val isRemovable: Boolean = true
+)
+
+data class SwitcherMixerSettings(
+    val transitionType: TransitionType = TransitionType.FADE,
+    val transitionDurationMs: Int = 350,
+    val programEnabled: Boolean = true,
+    val programGainDb: Float = 0f,
+    val afvEnabled: Boolean = true,
+    val monitorGainDb: Float = 0f,
+    val micEnabled: Boolean = true,
+    val micGainDb: Float = 0f,
+    val micDelayMs: Int = 0,
+    val videoAudioEnabled: Boolean = true,
+    val videoAudioGainDb: Float = 0f
+) {
+    companion object {
+        /**
+         * Converts YoloBox-style fader dB (-48f..+10f, <= -48f treated as -inf silence)
+         * into a linear amplitude multiplier.
+         */
+        fun dbToLinearGain(db: Float): Float {
+            if (db <= -48f) return 0f
+            return Math.pow(10.0, db.coerceIn(-48f, 10f) / 20.0).toFloat()
+        }
+
+        fun formatDb(db: Float): String {
+            if (db <= -48f) return "-inf"
+            val rounded = kotlin.math.round(db * 10f) / 10f
+            val sign = if (rounded > 0f) "+" else ""
+            return String.format(java.util.Locale.US, "%s%.1fdB", sign, rounded)
+        }
+    }
 }
 
 enum class AudioInputMode(val label: String) {

@@ -1,30 +1,34 @@
-# StreamFi Live — Aplikasi Android Live Streaming USB Webcam (UVC) + Multistream Pro
+# StreamFi Live — Aplikasi Android Video Switcher Multi-UVC ala YoloBox Ultra + Multistream Pro
 
-Aplikasi Android (Kotlin + Material 3 Dark Broadcast Studio) lengkap mirip **CameraFi Live** untuk live streaming simultan ke **YouTube, Facebook, TikTok, Custom RTMP/RTMPS, & SRT** dengan input **USB Webcam / HDMI Capture Card (UVC)**, **Screen Capture (Live Game)**, **Dual Camera Picture-in-Picture (PiP)**, dan **Login OAuth YouTube & Facebook**.
+Aplikasi Android (Kotlin + Material 3 Dark Broadcast Switcher) bergaya **YoloBox Ultra** untuk live streaming simultan ke **YouTube, Facebook, TikTok, Custom RTMP/RTMPS, & SRT** dengan **Video Switcher Multi-Input** (**Beberapa USB Webcam / HDMI Capture Card UVC**, **Video Lokal MP4/MOV/MKV**, **Foto/Gambar JPG/PNG**, **Kamera Belakang/Depan HP**, & **Screen Capture Live Game**), transisi **Seamless (Cut / Fade / Dip-to-Black)**, dan **Audio Mixer 5-Tab**.
 
 ## Fitur Lengkap
 
-### 1. USB Webcam (UVC) & Pemilihan Resolusi Input Hardware
-- Auto-detect USB Webcam & HDMI Capture Card via OTG (`UVCAndroid 1.0.13`).
-- Membaca seluruh **Resolusi Input, FPS, & Format Pixel (`MJPEG` / `YUYV`)** langsung dari hardware sensor webcam (4K / 1080p FHD / 720p HD / 480p SD) dan menggantinya secara langsung.
-- **Kontrol Hardware Sensor UVC**: Brightness, Contrast, Saturation, Sharpness, Optical/Digital Zoom, Auto/Manual Focus, Auto/Manual White Balance, & Reset Default.
-- Hot-switch kamera saat live: **USB Webcam ↔ Kamera Belakang HP (+ Flash) ↔ Kamera Depan HP ↔ Screen Capture (Live Game)**.
-- Orientasi **Landscape 16:9** (YouTube/FB) & **Portrait 9:16** (TikTok/Reels), plus Flip Horizontal/Vertikal.
+### 1. Video Switcher Multi-Input ala YoloBox Ultra & Transisi Seamless
+- **Tampilan Split-Screen Studio**:
+  - **Kiri Atas**: Program Monitor 16:9 lengkap dengan Stereo Audio VU Bar, pemilih resolusi cepat, tombol **Transition (`FADE`/`CUT`/`DIP`)**, **`● REC`**, tombol melingkar **`GO LIVE`**, snapshot, & toggle **Fullscreen Program**.
+  - **Kiri Bawah**: Grid Switcher **3 Kolom** dengan border tally merah-pink (`PGM`) untuk input aktif, tombol pengaturan `⚙` di tiap tile, dan tile `+ Tambah Input` untuk menambah sumber baru kapan saja.
+  - **Kanan**: Panel kontrol permanen 5-tab ala YoloBox Ultra (**Transition & Media**, **Overlay & Filter**, **Multi-Stream & Akun**, **Kamera UVC & Encoder**, & **Audio Mixer**).
+- **Input Multi-Sumber Lengkap**:
+  - **Beberapa Kamera USB / HDMI Capture Card (UVC)** sekaligus via OTG (`UVCAndroid 1.0.13` + Pure-Kotlin Bulk MJPEG engine untuk DJI Osmo / Sony).
+  - **Input Video Lokal (MP4 / MOV / MKV / WebM)** dengan kontrol Play/Pause, Restart, Seek bar, Loop otomatis, & thumbnail frame otomatis.
+  - **Input Foto / Gambar (JPG / PNG / WebP)** dengan koreksi rotasi EXIF otomatis dan mode skala **Fit (Utuh)** / **Fill (Penuh)**.
+  - **Kamera Belakang HP (+ Flash)**, **Kamera Depan HP**, & **Screen Capture (Live Game)**.
+- **Seamless Video Switching**: transisi **Fade / Dissolve** (150ms–1000ms), **Dip-to-Black**, & **Cut Instan** berbasis OpenGL tanpa memutus koneksi RTMP/SRT maupun rekaman MP4, dan tanpa kedipan layar hitam.
 
-### 2. Screen Capture (Live Game) & Dual Camera Picture-in-Picture (PiP)
-- **Screen Capture (`MediaProjection`)** dengan Foreground Service penuh (kompatibel Android 14/15) + dukungan **Mix Mic + Audio Game** & **Audio Internal Game** (Android 10+).
-- **Dual Camera Picture-in-Picture (PiP)**: tampilkan **Kamera Depan / Belakang HP (Facecam)** di pojok layar secara real-time di atas **USB Webcam** maupun **Screen Capture Live Game**, lengkap dengan pengaturan posisi (4 sudut) dan ukuran kotak PiP (18%–44%).
+### 2. Audio Mixer ala YoloBox Ultra & DSP Delay 0–420ms
+- Fader dB real-time (`-inf` s.d. `+10 dB`) untuk **Program (Master + AFV / Audio Follow Video)**, **Monitor**, **MIC**, **VIDEO (Media)**, serta channel **USB-UVC**.
+- **Audio Sync Delay (0–420ms)** berbasis PCM ring-buffer real-time untuk menyinkronkan lip-sync mikrofon dengan kamera HDMI/UVC.
+- **Indikator Audio Stereo `L` / `R` Segmented LED + Peak-Hold** (`-54..0 dB`) + pilihan input Mic (USB Mic, Internal HP, Headset, Bluetooth, Mix Mic + Game) + Noise Suppressor & Echo Canceler.
 
-### 3. Hardware Monitor HUD & Indikator Audio Stereo L/R ala Kamera Pro
-- **HUD Telemetry Perangkat Real-Time**: menampilkan persentase **CPU (%)**, **RAM (%)**, **GPU (%)**, **Suhu HP (°C)** dengan indikator warna panas (hijau/kuning/merah), **Baterai (%)**, **FPS**, dan **Upload Bitrate**.
-- **Indikator Audio Stereo `L` / `R` Segmented LED + Peak-Hold**: persis seperti kamera broadcast/DSLR (zona hijau `-54..-12 dB`, kuning `-12..-3 dB`, merah `-3..0 dB` + skala dB).
-- **Pilihan Input Mikrofon Lengkap**: USB Webcam Mic / USB Audio, Mic Internal HP, Headset Kabel, Bluetooth, Mix Mic + Game, & Audio Game, dilengkapi **Mic Gain Boost (0%–200%)**, Noise Suppressor, & Echo Canceler.
+### 3. Dual Camera PiP, Kontrol Hardware UVC & Telemetry
+- Membaca seluruh **Resolusi Input, FPS, & Format Pixel (`MJPEG` / `YUYV`)** dari sensor webcam UVC + kontrol Brightness, Contrast, Saturation, Sharpness, Zoom, Auto Focus, & White Balance.
+- **Dual Camera Picture-in-Picture (PiP)**: tampilkan Facecam HP di atas USB Webcam, Video Lokal, Foto, maupun Screen Capture.
+- **Top Status Bar Telemetry**: LIVE timer, badge platform, Upload Bitrate, FPS, Suhu perangkat (°C), jumlah USB, Jam sistem, & Baterai (%).
 
 ### 4. Multi-Platform Live Streaming & Login OAuth YouTube / Facebook
 - **Multistream Simultan** ke **YouTube Live**, **Facebook Live (RTMPS)**, **TikTok Live (RTMP)**, **Custom RTMP/RTMPS**, & **SRT** lengkap dengan status koneksi individual dan **Auto-Reconnect**.
-- **Login OAuth 2.0 YouTube (Google PKCE + YouTube Data API v3)** & **Facebook (Meta Graph API v21.0)**: buat judul siaran & ambil Stream Key/RTMPS otomatis tanpa salin manual.
-  - Redirect URI YouTube: `streamfilive://oauth/youtube`
-  - Redirect URI Facebook: `streamfilive://oauth/facebook`
+- **Login OAuth 2.0 YouTube** & **Facebook**: buat judul siaran & ambil Stream Key/RTMPS otomatis tanpa salin manual.
 
 ### 5. Overlay, Scoreboard, Filter OpenGL, Rekam MP4 & Snapshot
 - **Lower-Third Banner Teks**, **Live Scoreboard Olahraga** (dengan bar kontrol cepat `+1/-1` & match timer), **Watermark Logo PNG/JPG dari Galeri**, **Jam Digital Live**.

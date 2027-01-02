@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft translucent rose-pink halo like YoloBox Ultra GO LIVE -->
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#55F06292" />
+            <stroke
+                android:width="1.5dp"
+                android:color="#88F48FB1" />
+        </shape>
+    </item>
+    <!-- Inner rose-pink core -->
+    <item
+        android:bottom="5dp"
+        android:left="5dp"
+        android:right="5dp"
+        android:top="5dp">
+        <shape android:shape="oval">
+            <solid android:color="#D9F06292" />
+        </shape>
+    </item>
+</layer-list>

@@ -1,6 +1,7 @@
 package com.streamfi.live.streaming
 
 import com.pedro.encoder.input.audio.CustomAudioEffect
+import com.streamfi.live.model.SwitcherMixerSettings
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -19,16 +20,27 @@ data class StereoAudioLevels(
 )
 
 /**
- * Real-time PCM 16-bit stereo audio processor that:
- * 1. Applies smooth microphone gain (0%..200%) with hard clamp protection.
- * 2. Measures independent Left (L) and Right (R) channel RMS dB levels + peak-hold
- *    for broadcast-camera style L/R audio indicators.
+ * Real-time PCM 16-bit stereo audio processor & broadcast mixer DSP:
+ * 1. Applies Program Master ON/OFF + dB fader AND MIC ON/OFF + dB fader with hard-clip protection.
+ * 2. Applies frame-aligned PCM ring-buffer audio delay (0..420ms) for exact lip-sync with HDMI/UVC cameras.
+ * 3. Measures independent Left (L) and Right (R) channel RMS dB levels + peak-hold
+ *    for broadcast-camera & YoloBox-style L/R audio indicators.
  */
 class AudioMonitorEffect : CustomAudioEffect() {
 
     private val gainPercent = AtomicInteger(100)
+    private val programGainBits = AtomicInteger(java.lang.Float.floatToRawIntBits(1.0f))
+    private val micGainBits = AtomicInteger(java.lang.Float.floatToRawIntBits(1.0f))
+    private val programEnabled = AtomicBoolean(true)
+    private val micEnabled = AtomicBoolean(true)
     private val stereoMode = AtomicBoolean(true)
+    private val sampleRateHz = AtomicInteger(44100)
+    private val delayMs = AtomicInteger(0)
     private val levels = AtomicReference(StereoAudioLevels())
+
+    private var delayBuffer = ByteArray(0)
+    private var delayWritePos = 0
+    private var lastDelayBufferBytes = 0
 
     private var peakLeft = 0f
     private var peakRight = 0f
@@ -36,7 +48,27 @@ class AudioMonitorEffect : CustomAudioEffect() {
     private var peakRightHoldMs = 0L
 
     fun setGainPercent(percent: Int) {
-        gainPercent.set(percent.coerceIn(0, 200))
+        val clamped = percent.coerceIn(0, 200)
+        gainPercent.set(clamped)
+        micGainBits.set(java.lang.Float.floatToRawIntBits(clamped / 100f))
+    }
+
+    fun applyMixerSettings(settings: SwitcherMixerSettings, sampleRate: Int = sampleRateHz.get()) {
+        programEnabled.set(settings.programEnabled)
+        programGainBits.set(
+            java.lang.Float.floatToRawIntBits(SwitcherMixerSettings.dbToLinearGain(settings.programGainDb))
+        )
+        micEnabled.set(settings.micEnabled)
+        val micLinear = SwitcherMixerSettings.dbToLinearGain(settings.micGainDb)
+        micGainBits.set(java.lang.Float.floatToRawIntBits(micLinear))
+        gainPercent.set((micLinear * 100f).toInt().coerceIn(0, 320))
+        sampleRateHz.set(sampleRate.coerceIn(8000, 96000))
+        delayMs.set(settings.micDelayMs.coerceIn(0, 420))
+    }
+
+    fun setDelayMs(ms: Int, sampleRate: Int = sampleRateHz.get()) {
+        sampleRateHz.set(sampleRate.coerceIn(8000, 96000))
+        delayMs.set(ms.coerceIn(0, 420))
     }
 
     fun setStereoMode(isStereo: Boolean) {
@@ -57,10 +89,24 @@ class AudioMonitorEffect : CustomAudioEffect() {
     }
 
     override fun process(pcmBuffer: ByteArray): ByteArray {
-        val gain = gainPercent.get() / 100f
         val isStereo = stereoMode.get()
         val totalSamples = pcmBuffer.size / 2
         if (totalSamples <= 0) return pcmBuffer
+
+        // 1. Apply frame-aligned PCM audio sync delay (0..420ms) if active
+        val targetDelayMs = delayMs.get()
+        if (targetDelayMs > 0) {
+            applyRingBufferDelay(pcmBuffer, targetDelayMs, isStereo)
+        } else if (lastDelayBufferBytes != 0) {
+            delayBuffer = ByteArray(0)
+            delayWritePos = 0
+            lastDelayBufferBytes = 0
+        }
+
+        // 2. Compute effective linear gain from Program Master * Mic channel
+        val pgmLinear = if (programEnabled.get()) java.lang.Float.intBitsToFloat(programGainBits.get()) else 0f
+        val micLinear = if (micEnabled.get()) java.lang.Float.intBitsToFloat(micGainBits.get()) else 0f
+        val gain = (pgmLinear * micLinear).coerceIn(0f, 4.0f)
 
         var sumLeft = 0.0
         var sumRight = 0.0
@@ -142,6 +188,30 @@ class AudioMonitorEffect : CustomAudioEffect() {
             )
         )
         return pcmBuffer
+    }
+
+    private fun applyRingBufferDelay(pcmBuffer: ByteArray, delayMillis: Int, isStereo: Boolean) {
+        val channels = if (isStereo) 2 else 1
+        val frameBytes = channels * 2
+        val rawDelayBytes = ((sampleRateHz.get().toLong() * delayMillis * frameBytes) / 1000L).toInt()
+        val alignedDelayBytes = ((rawDelayBytes / frameBytes) * frameBytes).coerceAtLeast(frameBytes)
+
+        if (alignedDelayBytes != lastDelayBufferBytes || delayBuffer.size != alignedDelayBytes) {
+            delayBuffer = ByteArray(alignedDelayBytes)
+            delayWritePos = 0
+            lastDelayBufferBytes = alignedDelayBytes
+        }
+
+        val bufLen = delayBuffer.size
+        var pos = delayWritePos
+        for (i in pcmBuffer.indices) {
+            val delayedByte = delayBuffer[pos]
+            delayBuffer[pos] = pcmBuffer[i]
+            pcmBuffer[i] = delayedByte
+            pos++
+            if (pos >= bufLen) pos = 0
+        }
+        delayWritePos = pos
     }
 
     private fun smooth(prev: Float, target: Float): Float {

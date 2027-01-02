@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="studio_bg">#0B0E14</color>
-    <color name="studio_surface">#141923</color>
-    <color name="studio_surface_elevated">#1E2636</color>
-    <color name="studio_hud_bg">#CC0E131D</color>
-    <color name="studio_card_stroke">#2C364B</color>
+    <!-- YoloBox Ultra inspired Deep Navy Broadcast Console Palette -->
+    <color name="studio_bg">#0D1422</color>
+    <color name="studio_surface">#151F32</color>
+    <color name="studio_surface_elevated">#1E2B44</color>
+    <color name="studio_hud_bg">#CC0E1525</color>
+    <color name="studio_card_stroke">#2A3A57</color>
+
+    <color name="yolo_bg">#0E1525</color>
+    <color name="yolo_panel_bg">#162034</color>
+    <color name="yolo_header_bg">#1A263D</color>
+    <color name="yolo_tile_bg">#1C2942</color>
+    <color name="yolo_divider">#283854</color>
+    <color name="yolo_pink">#F06292</color>
+    <color name="yolo_pink_bright">#FF4073</color>
+    <color name="yolo_pink_soft">#F48FB1</color>
+    <color name="yolo_pink_halo">#66F06292</color>
+    <color name="yolo_pill_off">#33415C</color>
 
     <color name="accent_live">#FF2D55</color>
     <color name="accent_live_dark">#C81D40</color>

@@ -162,4 +162,78 @@ class StreamModelsTest {
         assertEquals(0xFF.toByte(), jpeg[jpeg.size - 2])
         assertEquals(0xD9.toByte(), jpeg[jpeg.size - 1])
     }
+
+    @Test
+    fun testYoloMixerDbConversionAndFormatting() {
+        assertEquals(0f, SwitcherMixerSettings.dbToLinearGain(-48f), 0.0001f)
+        assertEquals(1f, SwitcherMixerSettings.dbToLinearGain(0f), 0.001f)
+        assertEquals(3.162f, SwitcherMixerSettings.dbToLinearGain(10f), 0.01f)
+
+        assertEquals("-inf", SwitcherMixerSettings.formatDb(-48f))
+        assertEquals("0.0dB", SwitcherMixerSettings.formatDb(0f))
+        assertEquals("+6.0dB", SwitcherMixerSettings.formatDb(6f))
+        assertEquals("-12.0dB", SwitcherMixerSettings.formatDb(-12f))
+    }
+
+    @Test
+    fun testAudioMonitorPcmRingBufferDelayAndMasterMute() {
+        // Test 1: 10ms delay at 10,000 Hz stereo (4 bytes/frame -> 400 bytes delay buffer)
+        val effect = AudioMonitorEffect().apply {
+            setStereoMode(true)
+            applyMixerSettings(
+                SwitcherMixerSettings(
+                    programEnabled = true,
+                    programGainDb = 0f,
+                    micEnabled = true,
+                    micGainDb = 0f,
+                    micDelayMs = 10
+                ),
+                sampleRate = 10000
+            )
+        }
+        val impulse = ByteArray(400)
+        for (i in 0 until impulse.size step 2) {
+            val v = 12000
+            impulse[i] = (v and 0xFF).toByte()
+            impulse[i + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        // First 400-byte chunk should emerge completely silent (delayed by 400 bytes)
+        effect.process(impulse.copyOf())
+        assertTrue("First delayed chunk should be silent", effect.getStereoLevels().left < 0.01f)
+
+        // Second silent chunk pushes the delayed impulse out
+        val silent = ByteArray(400)
+        effect.process(silent)
+        assertTrue("Delayed impulse should emerge in second chunk", effect.getStereoLevels().left > 0.6f)
+
+        // Test 2: Program OFF mutes output completely
+        effect.applyMixerSettings(SwitcherMixerSettings(programEnabled = false, micDelayMs = 0), sampleRate = 44100)
+        val mutedOut = impulse.copyOf()
+        effect.process(mutedOut)
+        assertTrue("Program OFF must silence PCM buffer", mutedOut.all { it.toInt() == 0 })
+    }
+
+    @Test
+    fun testLocalPhotoFitAndFillCropBounds() {
+        // Portrait 1000x2000 photo on 1280x720 landscape canvas
+        val fit = com.streamfi.live.streaming.LocalPhotoVideoSource.computeDrawBounds(
+            srcWidth = 1000, srcHeight = 2000,
+            dstWidth = 1280, dstHeight = 720,
+            scaleMode = MediaScaleMode.FIT
+        )
+        assertEquals(720f, fit.height, 0.1f)
+        assertEquals(360f, fit.width, 0.1f)
+        assertEquals(460f, fit.left, 0.1f)
+        assertEquals(0f, fit.top, 0.1f)
+
+        val fill = com.streamfi.live.streaming.LocalPhotoVideoSource.computeDrawBounds(
+            srcWidth = 1000, srcHeight = 2000,
+            dstWidth = 1280, dstHeight = 720,
+            scaleMode = MediaScaleMode.FILL_CROP
+        )
+        assertEquals(1280f, fill.width, 0.1f)
+        assertEquals(2560f, fill.height, 0.1f)
+        assertEquals(0f, fill.left, 0.1f)
+        assertTrue("FILL_CROP should vertically center-crop beyond canvas bounds", fill.top < 0f && fill.bottom > 720f)
+    }
 }

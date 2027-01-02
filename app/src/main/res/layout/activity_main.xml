@@ -1,781 +1,718 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/black"
-    android:keepScreenOn="true">
+    android:background="@color/yolo_bg"
+    android:keepScreenOn="true"
+    android:orientation="vertical">
 
-    <!-- Full-screen Live Camera / USB Webcam / Screen Capture Preview -->
-    <SurfaceView
-        android:id="@+id/previewSurface"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
-
-    <!-- Top Broadcast Telemetry HUD -->
+    <!-- YoloBox Ultra Top System & Broadcast Status Bar -->
     <LinearLayout
-        android:id="@+id/topHud"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="12dp"
-        android:orientation="vertical"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        android:id="@+id/topStatusBar"
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:background="@color/yolo_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
 
-        <!-- Row 1: LIVE/REC + Active Camera/USB Resolution + Stream FPS/Bitrate + Platforms -->
+        <!-- Live / Standby Pill -->
+        <LinearLayout
+            android:id="@+id/liveStatusPill"
+            android:layout_width="wrap_content"
+            android:layout_height="22dp"
+            android:background="@drawable/bg_yolo_monitor_pill"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="7dp"
+            android:paddingEnd="8dp">
+
+            <View
+                android:id="@+id/liveDot"
+                android:layout_width="7dp"
+                android:layout_height="7dp"
+                android:background="@drawable/bg_status_dot"
+                android:visibility="invisible" />
+
+            <TextView
+                android:id="@+id/tvLiveStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="monospace"
+                android:text="STANDBY"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Active Multistream Platform Badges (YT / FB / TT / RTMP / SRT) -->
         <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
             android:scrollbars="none">
 
             <LinearLayout
+                android:id="@+id/platformBadgesContainer"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <LinearLayout
-                    android:id="@+id/liveStatusPill"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:background="@drawable/bg_hud_pill"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="12dp">
-
-                    <View
-                        android:id="@+id/liveDot"
-                        android:layout_width="8dp"
-                        android:layout_height="8dp"
-                        android:background="@drawable/bg_status_dot" />
-
-                    <TextView
-                        android:id="@+id/tvLiveStatus"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:fontFamily="monospace"
-                        android:text="STANDBY"
-                        android:textColor="@color/text_primary"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvRecBadge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_hud_pill"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="● REC 00:00"
-                    android:textColor="@color/accent_live"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/tvCameraInputBadge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_hud_pill"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="USB: Menunggu OTG..."
-                    android:textColor="@color/accent_usb"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvTelemetry"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_hud_pill"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="30 FPS • 0 kbps"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-
-                <LinearLayout
-                    android:id="@+id/platformBadgesContainer"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="6dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal" />
-            </LinearLayout>
+                android:orientation="horizontal" />
         </HorizontalScrollView>
 
-        <!-- Row 2: Camera Stereo L/R Audio Meter + CPU/RAM/GPU/Temp/Battery HUD -->
-        <HorizontalScrollView
-            android:layout_width="match_parent"
+        <!-- Right System Telemetry (Bitrate / FPS / Temp / Clock / USB / Battery like YoloBox Ultra) -->
+        <TextView
+            android:id="@+id/tvTelemetry"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:scrollbars="none">
+            android:fontFamily="monospace"
+            android:text="↑ 0 kbps • 30fps"
+            android:textColor="@color/text_secondary"
+            android:textSize="9.5sp" />
 
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+        <TextView
+            android:id="@+id/tvTempStat"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:fontFamily="monospace"
+            android:text="32°C"
+            android:textColor="@color/accent_success"
+            android:textSize="9.5sp"
+            android:textStyle="bold" />
 
+        <TextView
+            android:id="@+id/tvUsbCountBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:fontFamily="monospace"
+            android:text="USB 0"
+            android:textColor="@color/accent_usb"
+            android:textSize="9.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSystemClock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:fontFamily="monospace"
+            android:text="17:10"
+            android:textColor="@color/text_primary"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvBattStat"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:fontFamily="monospace"
+            android:text="100%"
+            android:textColor="@color/text_primary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/yolo_divider" />
+
+    <!-- Main Split Broadcast Switcher Console (Left: Program + Source Grid | Right: Audio Mixer & Controls) -->
+    <LinearLayout
+        android:id="@+id/mainSplitContainer"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <!-- LEFT COLUMN (54%): Top Program Monitor + Bottom 3-Column Multi-Source Switcher Grid -->
+        <LinearLayout
+            android:id="@+id/leftSwitcherColumn"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="54"
+            android:background="@color/yolo_bg"
+            android:orientation="vertical">
+
+            <!-- Program Monitor (Live Broadcast Preview Canvas) -->
+            <FrameLayout
+                android:id="@+id/programMonitorContainer"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="56"
+                android:background="@color/black">
+
+                <SurfaceView
+                    android:id="@+id/previewSurface"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <!-- Monitor Top Overlay Row: Audio Meter + Resolution + Transition + REC -->
                 <LinearLayout
-                    android:id="@+id/audioMeterContainer"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_hud_pill"
-                    android:clickable="true"
-                    android:focusable="true"
+                    android:layout_gravity="top"
+                    android:background="#55000000"
                     android:gravity="center_vertical"
-                    android:orientation="vertical"
-                    android:paddingStart="8dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="6dp"
                     android:paddingTop="4dp"
-                    android:paddingEnd="8dp"
+                    android:paddingEnd="6dp"
                     android:paddingBottom="4dp">
 
+                    <!-- Compact Stereo Audio Bar inside Program Monitor -->
+                    <com.streamfi.live.ui.views.StereoVuMeterView
+                        android:id="@+id/stereoVuMeter"
+                        android:layout_width="112dp"
+                        android:layout_height="24dp"
+                        android:clickable="true"
+                        android:focusable="true" />
+
+                    <!-- Active Output Resolution Pill (tap to open Encoder Settings) -->
                     <TextView
-                        android:id="@+id/tvActiveMicLabel"
+                        android:id="@+id/tvResolutionPill"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="MIC: Auto (Sistem) ▾"
+                        android:layout_height="22dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingStart="7dp"
+                        android:paddingEnd="7dp"
+                        android:text="720p ▾"
+                        android:textColor="@color/white"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <!-- Quick Seamless Transition Mode Cycle Pill (FADE / CUT / DIP) -->
+                    <TextView
+                        android:id="@+id/tvTransitionPill"
+                        android:layout_width="wrap_content"
+                        android:layout_height="22dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingStart="7dp"
+                        android:paddingEnd="7dp"
+                        android:text="FADE"
                         android:textColor="@color/accent_usb"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
 
-                    <com.streamfi.live.ui.views.StereoVuMeterView
-                        android:id="@+id/stereoVuMeter"
-                        android:layout_width="176dp"
-                        android:layout_height="27dp"
-                        android:layout_marginTop="2dp" />
+                    <!-- REC Button Pill (matching YoloBox Ultra top-right of preview) -->
+                    <TextView
+                        android:id="@+id/btnRecordToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="22dp"
+                        android:layout_marginStart="5dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="● REC"
+                        android:textColor="@color/text_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
+                <!-- Floating Circular YoloBox Ultra GO LIVE Button on Right Edge of Monitor -->
+                <TextView
+                    android:id="@+id/btnGoLive"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/bg_yolo_go_live"
+                    android:clickable="true"
+                    android:elevation="6dp"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:lineSpacingExtra="-2dp"
+                    android:text="GO\nLIVE"
+                    android:textColor="@color/white"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <!-- Active Source Indicator + Video Transport Bar (Bottom-Left of Monitor) -->
                 <LinearLayout
-                    android:id="@+id/hardwareStatsPill"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|start"
                     android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_hud_pill"
+                    android:layout_marginBottom="6dp"
                     android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="10dp"
-                    android:paddingTop="6dp"
-                    android:paddingEnd="10dp"
-                    android:paddingBottom="6dp">
+                    android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/tvCpuStat"
+                    <!-- Compact Video Transport Controls (Visible only when a Local Video is live) -->
+                    <LinearLayout
+                        android:id="@+id/videoTransportOverlay"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:fontFamily="monospace"
-                        android:text="CPU 0%"
+                        android:layout_marginBottom="4dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="6dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/btnVideoPlayPause"
+                            android:layout_width="24dp"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="⏸"
+                            android:textColor="@color/white"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnVideoRestart"
+                            android:layout_width="24dp"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="⏮"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/tvVideoTime"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
+                            android:fontFamily="monospace"
+                            android:text="00:00 / 00:00"
+                            android:textColor="@color/white"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+
+                    <!-- Compact Quick Scoreboard Bar (Visible only when Scoreboard is enabled) -->
+                    <LinearLayout
+                        android:id="@+id/quickScoreboardBar"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="4dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="3dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/btnQuickTeamAMinus"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="-"
+                            android:textColor="@color/white"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnQuickTeamAPlus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingStart="5dp"
+                            android:paddingEnd="5dp"
+                            android:text="A+1"
+                            android:textColor="@color/yolo_pink_soft"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvQuickScore"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="0-0"
+                            android:textColor="@color/accent_usb"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnQuickTeamBPlus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingStart="5dp"
+                            android:paddingEnd="5dp"
+                            android:text="B+1"
+                            android:textColor="@color/accent_usb"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnQuickTeamBMinus"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="-"
+                            android:textColor="@color/white"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnQuickTimerToggle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="22dp"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="monospace"
+                            android:gravity="center"
+                            android:paddingStart="5dp"
+                            android:paddingEnd="5dp"
+                            android:text="▶ 00:00"
+                            android:textColor="@color/accent_warning"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+
+                    <!-- Active Program Input Label Pill -->
+                    <TextView
+                        android:id="@+id/tvCameraInputBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="20dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingStart="7dp"
+                        android:paddingEnd="7dp"
+                        android:text="PGM • CAM-BACK"
                         android:textColor="@color/text_primary"
-                        android:textSize="10.5sp"
+                        android:textSize="9.5sp"
                         android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvRamStat"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:fontFamily="monospace"
-                        android:text="RAM 0%"
-                        android:textColor="@color/text_primary"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvGpuStat"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:fontFamily="monospace"
-                        android:text="GPU 0%"
-                        android:textColor="@color/text_primary"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvTempStat"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:fontFamily="monospace"
-                        android:text="SUHU 32°C"
-                        android:textColor="@color/accent_success"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvBattStat"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:fontFamily="monospace"
-                        android:text="BAT 100%"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="10.5sp" />
                 </LinearLayout>
-            </LinearLayout>
-        </HorizontalScrollView>
-    </LinearLayout>
 
-    <!-- Floating Multi-UVC Mini Switcher Overlay (Preview-Only UI, NEVER broadcast to Live output!) -->
-    <LinearLayout
-        android:id="@+id/uvcMultiSwitcherContainer"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="10dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_hud_pill"
-        android:orientation="vertical"
-        android:paddingStart="8dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="6dp"
-        android:visibility="gone"
-        app:layout_constrainedWidth="true"
-        app:layout_constraintBottom_toTopOf="@id/quickScoreboardBar"
-        app:layout_constraintEnd_toStartOf="@id/rightDockScroll"
-        app:layout_constraintHorizontal_bias="0.0"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_goneMarginBottom="12dp">
-
-        <LinearLayout
-            android:id="@+id/uvcMultiSwitcherHeader"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingBottom="4dp">
-
-            <TextView
-                android:id="@+id/tvUvcSwitcherTitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:text="MULTI-UVC (2) • SWITCH"
-                android:textColor="@color/accent_usb"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvUvcSwitcherPreviewTag"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="PREVIEW ONLY"
-                android:textColor="@color/text_secondary"
-                android:textSize="9sp" />
-
-            <TextView
-                android:id="@+id/tvUvcSwitcherToggle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:text="▾"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <HorizontalScrollView
-            android:id="@+id/uvcSwitcherScroll"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/uvcSwitcherCardsRow"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-    </LinearLayout>
-
-    <!-- Floating Quick Scoreboard Operator Bar -->
-    <LinearLayout
-        android:id="@+id/quickScoreboardBar"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginBottom="14dp"
-        android:background="@drawable/bg_hud_pill"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:padding="6dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomControlBar"
-        app:layout_constraintStart_toStartOf="parent">
-
-        <Button
-            android:id="@+id/btnQuickTeamAMinus"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="36dp"
-            android:layout_height="34dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:padding="0dp"
-            android:text="-"
-            android:textSize="14sp" />
-
-        <Button
-            android:id="@+id/btnQuickTeamAPlus"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginStart="4dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="A +1"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/tvQuickScore"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="8dp"
-            android:fontFamily="monospace"
-            android:text="0 - 0"
-            android:textColor="@color/accent_usb"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btnQuickTeamBPlus"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="B +1"
-            android:textSize="11sp" />
-
-        <Button
-            android:id="@+id/btnQuickTeamBMinus"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="36dp"
-            android:layout_height="34dp"
-            android:layout_marginStart="4dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:padding="0dp"
-            android:text="-"
-            android:textSize="14sp" />
-
-        <Button
-            android:id="@+id/btnQuickTimerToggle"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginStart="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:text="▶ 00:00"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <!-- Right Broadcast Studio Dock -->
-    <ScrollView
-        android:id="@+id/rightDockScroll"
-        android:layout_width="wrap_content"
-        android:layout_height="0dp"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginBottom="10dp"
-        android:scrollbars="none"
-        app:layout_constraintBottom_toTopOf="@id/bottomControlBar"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topHud">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-
-            <LinearLayout
-                android:id="@+id/btnDockCamera"
-                android:layout_width="60dp"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="9dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_dock_btn"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_usb_cam"
-                    app:tint="@color/accent_usb" />
-
-                <TextView
+                <!-- Bottom-Right Monitor Controls: Video Mute, Snapshot & Fullscreen Expand -->
+                <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:shadowColor="@color/black"
-                    android:shadowRadius="4"
-                    android:text="USB/PiP"
-                    android:textColor="@color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="6dp"
+                    android:layout_marginBottom="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-            <LinearLayout
-                android:id="@+id/btnDockPlatforms"
-                android:layout_width="60dp"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="9dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
+                    <ImageButton
+                        android:id="@+id/btnQuickVideoMute"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:contentDescription="Mute Video"
+                        android:padding="6dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_videocam"
+                        app:tint="@color/white" />
 
-                <ImageView
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_dock_btn"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_broadcast"
-                    app:tint="@color/accent_live" />
+                    <ImageButton
+                        android:id="@+id/btnSnapshot"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:contentDescription="Snapshot"
+                        android:padding="6dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_photo_camera"
+                        app:tint="@color/white" />
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:shadowColor="@color/black"
-                    android:shadowRadius="4"
-                    android:text="Platform"
-                    android:textColor="@color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    <ImageButton
+                        android:id="@+id/btnFullscreenToggle"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:background="@drawable/bg_yolo_monitor_pill"
+                        android:contentDescription="Fullscreen Program"
+                        android:padding="5dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_fullscreen"
+                        app:tint="@color/white" />
+                </LinearLayout>
+            </FrameLayout>
 
-            <LinearLayout
-                android:id="@+id/btnDockOverlay"
-                android:layout_width="60dp"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="9dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_dock_btn"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_layers" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:shadowColor="@color/black"
-                    android:shadowRadius="4"
-                    android:text="Overlay"
-                    android:textColor="@color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/btnDockFilter"
-                android:layout_width="60dp"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="9dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_dock_btn"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_filter" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:shadowColor="@color/black"
-                    android:shadowRadius="4"
-                    android:text="Filter"
-                    android:textColor="@color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/btnDockAudio"
-                android:layout_width="60dp"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="9dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_dock_btn"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_mic" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:shadowColor="@color/black"
-                    android:shadowRadius="4"
-                    android:text="Audio"
-                    android:textColor="@color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/btnDockSettings"
-                android:layout_width="60dp"
-                android:layout_height="wrap_content"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_dock_btn"
-                    android:padding="9dp"
-                    android:src="@drawable/ic_settings" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:shadowColor="@color/black"
-                    android:shadowRadius="4"
-                    android:text="Encoder"
-                    android:textColor="@color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-        </LinearLayout>
-    </ScrollView>
-
-    <!-- Bottom Studio Control Bar -->
-    <LinearLayout
-        android:id="@+id/bottomControlBar"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
-        android:background="@drawable/bg_hud_pill"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="8dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent">
-
-        <ImageButton
-            android:id="@+id/btnQuickMicMute"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:background="@drawable/bg_dock_btn"
-            android:contentDescription="Mute Mic"
-            android:padding="11dp"
-            android:src="@drawable/ic_mic" />
-
-        <ImageButton
-            android:id="@+id/btnQuickVideoMute"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:layout_marginStart="10dp"
-            android:background="@drawable/bg_dock_btn"
-            android:contentDescription="Privacy Video Mute"
-            android:padding="11dp"
-            android:src="@drawable/ic_videocam" />
-
-        <TextView
-            android:id="@+id/btnGoLive"
-            android:layout_width="68dp"
-            android:layout_height="68dp"
-            android:layout_marginStart="16dp"
-            android:layout_marginEnd="16dp"
-            android:background="@drawable/bg_go_live_btn"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:text="@string/go_live"
-            android:textColor="@color/white"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <ImageButton
-            android:id="@+id/btnRecordToggle"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:background="@drawable/bg_dock_btn"
-            android:contentDescription="Record MP4"
-            android:padding="11dp"
-            android:src="@drawable/ic_record" />
-
-        <ImageButton
-            android:id="@+id/btnSnapshot"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:layout_marginStart="10dp"
-            android:background="@drawable/bg_dock_btn"
-            android:contentDescription="Ambil Snapshot"
-            android:padding="11dp"
-            android:src="@drawable/ic_photo_camera" />
-    </LinearLayout>
-
-    <!-- Full-Height Tabbed Studio Settings Drawer Overlay (Replaces cramped BottomSheet popups!) -->
-    <FrameLayout
-        android:id="@+id/settingsOverlayBackdrop"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:background="#66000000"
-        android:clickable="true"
-        android:elevation="24dp"
-        android:focusable="true"
-        android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
-
-        <LinearLayout
-            android:id="@+id/settingsDrawerPanel"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:layout_gravity="end"
-            android:background="@color/studio_surface"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="vertical">
-
-            <!-- Panel Header -->
-            <LinearLayout
+            <View
+                android:id="@+id/leftGridDivider"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@color/studio_bg"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingTop="12dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="10dp">
+                android:layout_height="1dp"
+                android:background="@color/yolo_divider" />
 
-                <TextView
-                    android:id="@+id/tvSettingsPanelTitle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Studio Pengaturan"
-                    android:textColor="@color/text_primary"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnCloseSettingsPanel"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="38dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="✕ Tutup"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Top Category Tab Strip (1-tap switching across all sections!) -->
-            <HorizontalScrollView
+            <!-- Bottom-Left Multi-Source Switcher Grid (3 Columns, YoloBox Ultra style) -->
+            <ScrollView
+                android:id="@+id/switcherGridScroll"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@color/studio_bg"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="8dp"
+                android:layout_height="0dp"
+                android:layout_weight="44"
+                android:background="@color/yolo_bg"
+                android:clipToPadding="false"
+                android:padding="6dp"
                 android:scrollbars="none">
 
                 <LinearLayout
-                    android:id="@+id/settingsTabRow"
-                    android:layout_width="wrap_content"
+                    android:id="@+id/switcherGridContainer"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
+                    android:orientation="vertical" />
+            </ScrollView>
+        </LinearLayout>
+
+        <!-- Vertical Center Split Divider -->
+        <View
+            android:id="@+id/rightColumnDivider"
+            android:layout_width="1dp"
+            android:layout_height="match_parent"
+            android:background="@color/yolo_divider" />
+
+        <!-- RIGHT COLUMN (46%): Dedicated YoloBox Ultra Panel (Audio Mixer / Overlays / Platforms / Transition / Settings) -->
+        <LinearLayout
+            android:id="@+id/rightControlColumn"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="46"
+            android:background="@color/yolo_panel_bg"
+            android:orientation="vertical">
+
+            <!-- Right Panel Top Header -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="36dp"
+                android:background="@color/yolo_header_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvRightPanelTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Audio Mixer"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+
+                <ImageButton
+                    android:id="@+id/btnRightPanelAction"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Panel Quick Action"
+                    android:padding="5dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_volume_off"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
 
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:background="@color/studio_card_stroke" />
+                android:background="@color/yolo_divider" />
 
-            <!-- Spacious Scrollable Tab Content Area -->
+            <!-- Right Panel Dynamic Scrollable Body -->
             <ScrollView
-                android:id="@+id/settingsContentScroll"
+                android:id="@+id/rightPanelScroll"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:fillViewport="true">
 
                 <LinearLayout
-                    android:id="@+id/settingsContentContainer"
+                    android:id="@+id/rightPanelContent"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:padding="16dp" />
+                    android:paddingStart="10dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="12dp" />
             </ScrollView>
-        </LinearLayout>
-    </FrameLayout>
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/yolo_divider" />
+
+            <!-- Right Panel 5-Icon Bottom Navigation Bar (Matching YoloBox Ultra) -->
+            <LinearLayout
+                android:id="@+id/rightBottomTabBar"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:background="@color/yolo_bg"
+                android:orientation="horizontal">
+
+                <!-- Tab 1: Switcher & Transition / Media / PiP -->
+                <LinearLayout
+                    android:id="@+id/tabBtnSwitcher"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <ImageView
+                        android:id="@+id/ivTabSwitcher"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
+                        android:src="@drawable/ic_switcher"
+                        app:tint="@color/text_secondary" />
+
+                    <View
+                        android:id="@+id/indTabSwitcher"
+                        android:layout_width="28dp"
+                        android:layout_height="3dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/yolo_pink"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Tab 2: Overlays, Scoreboard, Logo & Filters -->
+                <LinearLayout
+                    android:id="@+id/tabBtnOverlay"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <ImageView
+                        android:id="@+id/ivTabOverlay"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
+                        android:src="@drawable/ic_layers"
+                        app:tint="@color/text_secondary" />
+
+                    <View
+                        android:id="@+id/indTabOverlay"
+                        android:layout_width="28dp"
+                        android:layout_height="3dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/yolo_pink"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Tab 3: Multistream Platforms & OAuth Accounts -->
+                <LinearLayout
+                    android:id="@+id/tabBtnPlatforms"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <ImageView
+                        android:id="@+id/ivTabPlatforms"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
+                        android:src="@drawable/ic_broadcast"
+                        app:tint="@color/text_secondary" />
+
+                    <View
+                        android:id="@+id/indTabPlatforms"
+                        android:layout_width="28dp"
+                        android:layout_height="3dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/yolo_pink"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Tab 4: UVC Camera Hardware Controls, Encoder & Telemetry -->
+                <LinearLayout
+                    android:id="@+id/tabBtnSettings"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <ImageView
+                        android:id="@+id/ivTabSettings"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
+                        android:src="@drawable/ic_settings"
+                        app:tint="@color/text_secondary" />
+
+                    <View
+                        android:id="@+id/indTabSettings"
+                        android:layout_width="28dp"
+                        android:layout_height="3dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/yolo_pink"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- Tab 5: Audio Mixer (Default Active Tab like YoloBox Ultra!) -->
+                <LinearLayout
+                    android:id="@+id/tabBtnAudio"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <ImageView
+                        android:id="@+id/ivTabAudio"
+                        android:layout_width="21dp"
+                        android:layout_height="21dp"
+                        android:src="@drawable/ic_audio_mixer"
+                        app:tint="@color/yolo_pink" />
+
+                    <View
+                        android:id="@+id/indTabAudio"
+                        android:layout_width="28dp"
+                        android:layout_height="3dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/yolo_pink"
+                        android:visibility="visible" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

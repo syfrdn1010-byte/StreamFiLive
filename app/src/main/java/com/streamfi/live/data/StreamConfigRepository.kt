@@ -268,6 +268,94 @@ class StreamConfigRepository(context: Context) {
             .apply()
     }
 
+    fun loadMediaInputs(): List<SwitcherInputItem> {
+        val raw = prefs.getString(KEY_MEDIA_INPUTS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val kind = runCatching {
+                        SwitcherSourceKind.valueOf(obj.getString("kind"))
+                    }.getOrNull() ?: continue
+                    val scaleMode = runCatching {
+                        MediaScaleMode.valueOf(obj.optString("scaleMode", MediaScaleMode.FIT.name))
+                    }.getOrDefault(MediaScaleMode.FIT)
+                    add(
+                        SwitcherInputItem(
+                            id = obj.getString("id"),
+                            label = obj.getString("label"),
+                            kind = kind,
+                            mediaUri = obj.optString("mediaUri", "").ifBlank { null },
+                            loopVideo = obj.optBoolean("loopVideo", true),
+                            videoVolumePercent = obj.optInt("videoVolumePercent", 100),
+                            scaleMode = scaleMode,
+                            durationMs = obj.optLong("durationMs", 0L),
+                            isRemovable = true
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveMediaInputs(items: List<SwitcherInputItem>) {
+        val arr = JSONArray()
+        items.filter { it.kind == SwitcherSourceKind.LOCAL_VIDEO || it.kind == SwitcherSourceKind.LOCAL_PHOTO }
+            .forEach { item ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", item.id)
+                        put("label", item.label)
+                        put("kind", item.kind.name)
+                        put("mediaUri", item.mediaUri ?: "")
+                        put("loopVideo", item.loopVideo)
+                        put("videoVolumePercent", item.videoVolumePercent)
+                        put("scaleMode", item.scaleMode.name)
+                        put("durationMs", item.durationMs)
+                    }
+                )
+            }
+        prefs.edit().putString(KEY_MEDIA_INPUTS, arr.toString()).apply()
+    }
+
+    fun loadSwitcherSettings(): SwitcherMixerSettings {
+        val transition = runCatching {
+            TransitionType.valueOf(prefs.getString(KEY_SW_TRANSITION, TransitionType.FADE.name)!!)
+        }.getOrDefault(TransitionType.FADE)
+        return SwitcherMixerSettings(
+            transitionType = transition,
+            transitionDurationMs = prefs.getInt(KEY_SW_DURATION_MS, 350).coerceIn(150, 1200),
+            programEnabled = prefs.getBoolean(KEY_SW_PGM_ON, true),
+            programGainDb = prefs.getFloat(KEY_SW_PGM_DB, 0f).coerceIn(-48f, 10f),
+            afvEnabled = prefs.getBoolean(KEY_SW_AFV_ON, true),
+            monitorGainDb = prefs.getFloat(KEY_SW_MON_DB, 0f).coerceIn(-48f, 10f),
+            micEnabled = prefs.getBoolean(KEY_SW_MIC_ON, true),
+            micGainDb = prefs.getFloat(KEY_SW_MIC_DB, 0f).coerceIn(-48f, 10f),
+            micDelayMs = prefs.getInt(KEY_SW_MIC_DELAY, 0).coerceIn(0, 420),
+            videoAudioEnabled = prefs.getBoolean(KEY_SW_VID_ON, true),
+            videoAudioGainDb = prefs.getFloat(KEY_SW_VID_DB, 0f).coerceIn(-48f, 10f)
+        )
+    }
+
+    fun saveSwitcherSettings(s: SwitcherMixerSettings) {
+        prefs.edit()
+            .putString(KEY_SW_TRANSITION, s.transitionType.name)
+            .putInt(KEY_SW_DURATION_MS, s.transitionDurationMs)
+            .putBoolean(KEY_SW_PGM_ON, s.programEnabled)
+            .putFloat(KEY_SW_PGM_DB, s.programGainDb)
+            .putBoolean(KEY_SW_AFV_ON, s.afvEnabled)
+            .putFloat(KEY_SW_MON_DB, s.monitorGainDb)
+            .putBoolean(KEY_SW_MIC_ON, s.micEnabled)
+            .putFloat(KEY_SW_MIC_DB, s.micGainDb)
+            .putInt(KEY_SW_MIC_DELAY, s.micDelayMs)
+            .putBoolean(KEY_SW_VID_ON, s.videoAudioEnabled)
+            .putFloat(KEY_SW_VID_DB, s.videoAudioGainDb)
+            .apply()
+    }
+
     private fun defaultDestinations(): List<StreamDestination> = listOf(
         StreamDestination(
             id = "preset-youtube",
@@ -299,6 +387,18 @@ class StreamConfigRepository(context: Context) {
         private const val PREFS_NAME = "streamfi_live_prefs"
         const val DEFAULT_FACEBOOK_APP_ID = "969943182751957"
         private const val KEY_DESTINATIONS = "destinations_json"
+        private const val KEY_MEDIA_INPUTS = "switcher_media_inputs_json"
+        private const val KEY_SW_TRANSITION = "sw_transition"
+        private const val KEY_SW_DURATION_MS = "sw_duration_ms"
+        private const val KEY_SW_PGM_ON = "sw_pgm_on"
+        private const val KEY_SW_PGM_DB = "sw_pgm_db"
+        private const val KEY_SW_AFV_ON = "sw_afv_on"
+        private const val KEY_SW_MON_DB = "sw_mon_db"
+        private const val KEY_SW_MIC_ON = "sw_mic_on"
+        private const val KEY_SW_MIC_DB = "sw_mic_db"
+        private const val KEY_SW_MIC_DELAY = "sw_mic_delay"
+        private const val KEY_SW_VID_ON = "sw_vid_on"
+        private const val KEY_SW_VID_DB = "sw_vid_db"
         private const val KEY_VIDEO_PRESET = "video_preset"
         private const val KEY_VIDEO_FPS = "video_fps"
         private const val KEY_VIDEO_BITRATE = "video_bitrate"
