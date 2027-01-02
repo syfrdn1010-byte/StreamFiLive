@@ -503,6 +503,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         if (stream != null) return
 
         uvcSource = CustomUvcVideoSource(
+            context = this,
             preferredResolutionKeyProvider = { repository.loadPreferredUvcResolutionKey() },
             onResolutionApplied = { opt ->
                 repository.savePreferredUvcResolutionKey(opt.key())

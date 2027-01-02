@@ -1,11 +1,19 @@
 package com.streamfi.live.streaming
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.SurfaceTexture
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.herohan.uvcapp.CameraHelper
 import com.herohan.uvcapp.ICameraHelper
 import com.pedro.encoder.input.sources.OrientationConfig
@@ -34,15 +42,23 @@ data class UvcCameraState(
 /**
  * Enhanced UVC VideoSource for RootEncoder supporting:
  * - Multiple USB webcam/capture card enumeration & switching
+ * - Automatic dual-engine routing:
+ *   - Pure-Kotlin UsbBulkUvcClient for USB Bulk MJPEG cameras (DJI Osmo Pocket 3/4P, Sony a6700/ZV-E10)
+ *   - UVCAndroid (CameraHelper) for standard USB Isochronous webcams & HDMI capture cards
  * - Reading all hardware-supported input resolutions, FPS & pixel formats (MJPEG / YUYV)
- * - Changing USB input resolution/format live at runtime with automatic fallback if a mode fails
- * - Direct SurfaceTexture attachment to UVCAndroid RendererHolder + UVC_QUIRK_FIX_BANDWIDTH
  * - Hardware UVC controls (brightness, contrast, saturation, sharpness, zoom, focus, WB)
  */
 class CustomUvcVideoSource(
+    private val context: Context,
     private val preferredResolutionKeyProvider: () -> String? = { null },
     private val onResolutionApplied: (UvcResolutionOption) -> Unit = {}
 ) : VideoSource() {
+
+    private val appContext = context.applicationContext
+    private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val bulkClient = UsbBulkUvcClient(usbManager)
+    private var isUsingBulkEngine = false
+    private var permissionReceiverRegistered = false
 
     private var cameraHelper: ICameraHelper? = null
     private var running = false
@@ -59,6 +75,64 @@ class CustomUvcVideoSource(
     private val _state = MutableStateFlow(UvcCameraState())
     val state: StateFlow<UvcCameraState> = _state.asStateFlow()
 
+    private val bulkPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_USB_PERMISSION_BULK) return
+            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            if (device != null && granted && running) {
+                openBulkUvcDevice(device)
+            } else if (device != null && !granted) {
+                _state.value = _state.value.copy(
+                    isCameraOpen = false,
+                    statusMessage = "Izin USB ditolak untuk ${device.productName ?: "USB Camera"}"
+                )
+            }
+        }
+    }
+
+    private val bulkListener = object : UsbBulkUvcClient.Listener {
+        override fun onBulkOpened(
+            device: UsbDevice,
+            modes: List<UvcResolutionOption>,
+            active: UvcResolutionOption
+        ) {
+            isUsingBulkEngine = true
+            val devices = getMergedUvcDeviceList()
+            _state.value = _state.value.copy(
+                connectedDevices = devices,
+                activeDevice = device,
+                isCameraOpen = true,
+                supportedResolutions = modes,
+                activeResolution = active,
+                hardwareControls = UvcHardwareControls(),
+                statusMessage = "${device.productName ?: "USB Bulk"} • ${active.label()}"
+            )
+        }
+
+        override fun onBulkError(device: UsbDevice, message: String) {
+            Log.e(TAG, "Bulk UVC error on ${device.productName}: $message")
+            _state.value = _state.value.copy(
+                isCameraOpen = false,
+                statusMessage = message
+            )
+        }
+
+        override fun onBulkClosed(device: UsbDevice) {
+            if (_state.value.activeDevice?.deviceId == device.deviceId) {
+                _state.value = _state.value.copy(
+                    isCameraOpen = false,
+                    statusMessage = "USB Bulk ditutup"
+                )
+            }
+        }
+    }
+
     override fun create(width: Int, height: Int, fps: Int, rotation: Int): Boolean {
         requestedWidth = width
         requestedHeight = height
@@ -73,6 +147,7 @@ class CustomUvcVideoSource(
             return
         }
         attachedSurfaceTexture = surfaceTexture
+        registerBulkPermissionReceiver()
         val helper = CameraHelper()
         cameraHelper = helper
         helper.setStateCallback(stateCallback)
@@ -80,9 +155,32 @@ class CustomUvcVideoSource(
         refreshDeviceList()
     }
 
+    private fun registerBulkPermissionReceiver() {
+        if (permissionReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                bulkPermissionReceiver,
+                IntentFilter(ACTION_USB_PERMISSION_BULK),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            permissionReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterBulkPermissionReceiver() {
+        if (!permissionReceiverRegistered) return
+        runCatching { appContext.unregisterReceiver(bulkPermissionReceiver) }
+        permissionReceiverRegistered = false
+    }
+
     private fun reattachSurface(newTexture: SurfaceTexture) {
         val old = attachedSurfaceTexture
         attachedSurfaceTexture = newTexture
+        if (isUsingBulkEngine && bulkClient.isRunning()) {
+            bulkClient.updateSurfaceTexture(newTexture)
+            return
+        }
         try {
             val activeRes = _state.value.activeResolution
             if (activeRes != null) {
@@ -99,6 +197,10 @@ class CustomUvcVideoSource(
 
     fun reattachCurrentSurface() {
         val st = surfaceTexture ?: attachedSurfaceTexture ?: return
+        if (isUsingBulkEngine && bulkClient.isRunning()) {
+            bulkClient.updateSurfaceTexture(st)
+            return
+        }
         val helper = cameraHelper ?: return
         runCatching {
             val activeRes = _state.value.activeResolution
@@ -112,6 +214,9 @@ class CustomUvcVideoSource(
 
     override fun stop() {
         cancelPendingTimers()
+        unregisterBulkPermissionReceiver()
+        runCatching { bulkClient.stop() }
+        isUsingBulkEngine = false
         try {
             attachedSurfaceTexture?.let { cameraHelper?.removeSurface(it) }
         } catch (_: Exception) {
@@ -137,10 +242,21 @@ class CustomUvcVideoSource(
 
     override fun getOrientationConfig() = OrientationConfig(forced = OrientationForced.LANDSCAPE)
 
-    fun refreshDeviceList() {
-        val devices = runCatching { cameraHelper?.deviceList ?: emptyList() }
+    private fun getMergedUvcDeviceList(): List<UsbDevice> {
+        val byId = LinkedHashMap<Int, UsbDevice>()
+        runCatching { cameraHelper?.deviceList ?: emptyList() }
             .getOrDefault(emptyList())
-            .sortedBy { it.deviceId }
+            .forEach { byId[it.deviceId] = it }
+        usbManager.deviceList.values.forEach { dev ->
+            if (isUvcVideoDevice(dev)) {
+                byId.putIfAbsent(dev.deviceId, dev)
+            }
+        }
+        return byId.values.sortedBy { it.deviceId }
+    }
+
+    fun refreshDeviceList() {
+        val devices = getMergedUvcDeviceList()
         val current = _state.value
         _state.value = current.copy(
             connectedDevices = devices,
@@ -167,6 +283,21 @@ class CustomUvcVideoSource(
             return
         }
         cancelPendingTimers()
+        if (isUsingBulkEngine || UsbBulkUvcClient.isBulkUvcDevice(dev)) {
+            runCatching { bulkClient.stop() }
+            _state.value = _state.value.copy(
+                isCameraOpen = false,
+                statusMessage = "Menyambung ulang ${dev.productName ?: "USB Bulk"}..."
+            )
+            val runnable = Runnable {
+                if (!running) return@Runnable
+                openBulkUvcDevice(dev)
+            }
+            delayedConnectRunnable = runnable
+            mainHandler.postDelayed(runnable, 500L)
+            return
+        }
+
         val helper = cameraHelper ?: return
         runCatching { attachedSurfaceTexture?.let { helper.removeSurface(it) } }
         runCatching { helper.stopPreview() }
@@ -190,8 +321,12 @@ class CustomUvcVideoSource(
         }
         try {
             cancelPendingTimers()
+            // Cleanly stop whichever engine was previously active
+            if (bulkClient.isRunning()) {
+                runCatching { bulkClient.stop() }
+            }
             val helper = cameraHelper
-            if (current.isCameraOpen && helper != null) {
+            if (!isUsingBulkEngine && current.isCameraOpen && helper != null) {
                 runCatching { attachedSurfaceTexture?.let { helper.removeSurface(it) } }
                 runCatching { helper.stopPreview() }
                 runCatching { helper.closeCamera() }
@@ -203,6 +338,12 @@ class CustomUvcVideoSource(
                 return
             }
 
+            if (UsbBulkUvcClient.isBulkUvcDevice(device)) {
+                openBulkUvcDevice(device)
+                return
+            }
+
+            isUsingBulkEngine = false
             _state.value = _state.value.copy(
                 activeDevice = device,
                 isCameraOpen = false,
@@ -217,6 +358,41 @@ class CustomUvcVideoSource(
         }
     }
 
+    private fun openBulkUvcDevice(device: UsbDevice) {
+        val st = surfaceTexture ?: attachedSurfaceTexture
+        if (st == null) {
+            _state.value = _state.value.copy(
+                activeDevice = device,
+                statusMessage = "Menunggu permukaan video siap..."
+            )
+            return
+        }
+        isUsingBulkEngine = true
+        _state.value = _state.value.copy(
+            connectedDevices = getMergedUvcDeviceList(),
+            activeDevice = device,
+            isCameraOpen = false,
+            statusMessage = "Menghubungkan Bulk UVC: ${device.productName ?: "USB Camera"}..."
+        )
+        if (!usbManager.hasPermission(device)) {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val intent = Intent(ACTION_USB_PERMISSION_BULK).setPackage(appContext.packageName)
+            val pi = PendingIntent.getBroadcast(appContext, device.deviceId, intent, flags)
+            _state.value = _state.value.copy(
+                statusMessage = "Meminta izin USB untuk ${device.productName ?: "DJI Osmo"}..."
+            )
+            usbManager.requestPermission(device, pi)
+            return
+        }
+
+        val prefKey = pendingTargetResolution?.key() ?: preferredResolutionKeyProvider()
+        bulkClient.start(device, st, prefKey, bulkListener)
+    }
+
     private fun scheduleDelayedDjiConnect(device: UsbDevice, secondsRemaining: Int) {
         if (!running) return
         if (secondsRemaining <= 0) {
@@ -225,7 +401,11 @@ class CustomUvcVideoSource(
                 isCameraOpen = false,
                 statusMessage = "Menghubungkan ${device.productName ?: "DJI Osmo"}..."
             )
-            runCatching { cameraHelper?.selectDevice(device) }
+            if (UsbBulkUvcClient.isBulkUvcDevice(device)) {
+                openBulkUvcDevice(device)
+            } else {
+                runCatching { cameraHelper?.selectDevice(device) }
+            }
             return
         }
         _state.value = _state.value.copy(
@@ -253,6 +433,15 @@ class CustomUvcVideoSource(
      * Switch the USB webcam hardware input resolution & pixel format (MJPEG / YUYV) on demand.
      */
     fun selectInputResolution(option: UvcResolutionOption, persistPreference: Boolean = true) {
+        if (isUsingBulkEngine && bulkClient.isRunning()) {
+            pendingTargetResolution = option
+            val ok = bulkClient.switchResolution(option)
+            if (ok && persistPreference) {
+                onResolutionApplied(option)
+            }
+            return
+        }
+
         val helper = cameraHelper ?: return
         val raw = option.rawSize ?: findMatchingRawSize(helper.supportedSizeList, option)
         if (raw == null) {
@@ -563,9 +752,7 @@ class CustomUvcVideoSource(
     private val stateCallback = object : ICameraHelper.StateCallback {
         override fun onAttach(device: UsbDevice) {
             Log.d(TAG, "USB camera attached: ${device.productName}")
-            val devices = runCatching { cameraHelper?.deviceList ?: listOf(device) }
-                .getOrDefault(listOf(device))
-                .sortedBy { it.deviceId }
+            val devices = getMergedUvcDeviceList()
             val current = _state.value
             val alreadyStreamingAnother = current.isCameraOpen &&
                 current.activeDevice != null &&
@@ -579,7 +766,11 @@ class CustomUvcVideoSource(
                 _state.value = current.copy(connectedDevices = devices)
                 cancelPendingTimers()
                 scheduleDelayedDjiConnect(device, DJI_CONNECT_DELAY_SECONDS)
+            } else if (UsbBulkUvcClient.isBulkUvcDevice(device)) {
+                _state.value = current.copy(connectedDevices = devices)
+                openBulkUvcDevice(device)
             } else {
+                isUsingBulkEngine = false
                 _state.value = current.copy(
                     connectedDevices = devices,
                     activeDevice = device,
@@ -590,12 +781,16 @@ class CustomUvcVideoSource(
         }
 
         override fun onDeviceOpen(device: UsbDevice, isFirstOpen: Boolean) {
+            if (UsbBulkUvcClient.isBulkUvcDevice(device)) {
+                // Handled by UsbBulkUvcClient instead of UVCAndroid
+                return
+            }
             Log.d(TAG, "USB device opened: ${device.productName}")
             _state.value = _state.value.copy(
                 activeDevice = device,
                 statusMessage = "Membuka sensor ${device.productName ?: "USB"}..."
             )
-            // Use standard UVC openCamera() (quirks = 0) so DJI Osmo Pocket & composite UVC cameras open cleanly
+            // Use standard UVC openCamera() (quirks = 0)
             val targetSize = pendingTargetResolution?.rawSize
             if (targetSize != null) {
                 cameraHelper?.openCamera(targetSize)
@@ -648,9 +843,7 @@ class CustomUvcVideoSource(
             val activeOpt = chosen ?: currentSize?.let {
                 UvcResolutionOption(it.width, it.height, if (it.fps > 0) it.fps else 30, it.type, it)
             }
-            val devices = runCatching { helper.deviceList ?: _state.value.connectedDevices }
-                .getOrDefault(_state.value.connectedDevices)
-                .sortedBy { it.deviceId }
+            val devices = getMergedUvcDeviceList()
 
             _state.value = _state.value.copy(
                 connectedDevices = devices,
@@ -668,7 +861,7 @@ class CustomUvcVideoSource(
         override fun onCameraClose(device: UsbDevice) {
             Log.d(TAG, "USB camera closed: ${device.productName}")
             attachedSurfaceTexture?.let { runCatching { cameraHelper?.removeSurface(it) } }
-            if (_state.value.activeDevice?.deviceId == device.deviceId) {
+            if (!isUsingBulkEngine && _state.value.activeDevice?.deviceId == device.deviceId) {
                 _state.value = _state.value.copy(
                     isCameraOpen = false,
                     statusMessage = "USB Webcam ditutup"
@@ -682,10 +875,7 @@ class CustomUvcVideoSource(
 
         override fun onDetach(device: UsbDevice) {
             Log.d(TAG, "USB camera detached: ${device.productName}")
-            val devices = runCatching { cameraHelper?.deviceList ?: emptyList() }
-                .getOrDefault(emptyList())
-                .filter { it.deviceId != device.deviceId }
-                .sortedBy { it.deviceId }
+            val devices = getMergedUvcDeviceList().filter { it.deviceId != device.deviceId }
             val current = _state.value
             val wasActive = current.activeDevice?.deviceId == device.deviceId
 
@@ -696,6 +886,10 @@ class CustomUvcVideoSource(
             }
 
             cancelPendingTimers()
+            if (isUsingBulkEngine) {
+                runCatching { bulkClient.stop() }
+                isUsingBulkEngine = false
+            }
             _state.value = current.copy(
                 connectedDevices = devices,
                 activeDevice = null,
@@ -714,6 +908,7 @@ class CustomUvcVideoSource(
         }
 
         override fun onCancel(device: UsbDevice) {
+            if (isUsingBulkEngine) return
             Log.w(TAG, "USB permission denied for: ${device.productName}")
             _state.value = _state.value.copy(
                 isCameraOpen = false,
@@ -724,6 +919,7 @@ class CustomUvcVideoSource(
 
     companion object {
         private const val TAG = "CustomUvcVideoSource"
+        private const val ACTION_USB_PERMISSION_BULK = "com.streamfi.live.ACTION_USB_PERMISSION_BULK"
         private const val DJI_VENDOR_ID = 0x2CA3
         private const val DJI_CONNECT_DELAY_SECONDS = 4
 

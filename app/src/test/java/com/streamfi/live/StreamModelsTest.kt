@@ -100,4 +100,66 @@ class StreamModelsTest {
             assertEquals("Aspect ratio must match for bmp=$bmp canvas=$canvas", expectedAspect, actualAspect, 0.01f)
         }
     }
+
+    @Test
+    fun testBulkUvcDescriptorParsingAndSplitFrameAssembly() {
+        // 1. Build a synthetic USB descriptor containing VC_HEADER (UVC 1.1), VS_FORMAT_MJPEG (fmt=1),
+        //    and VS_FRAME_MJPEG (frm=1, 3840x2160 @ 30fps & 25fps)
+        val desc = byteArrayOf(
+            // Interface 0: VideoControl (class 14, subclass 1)
+            9, 0x04, 0, 0, 0, 14, 1, 0, 0,
+            // CS_INTERFACE VC_HEADER (bcdUVC = 0x0110)
+            12, 0x24, 0x01, 0x10, 0x01, 0, 0, 0, 0, 0, 0, 0,
+            // Interface 1: VideoStreaming (class 14, subclass 2)
+            9, 0x04, 1, 0, 1, 14, 2, 0, 0,
+            // CS_INTERFACE VS_FORMAT_MJPEG (bFormatIndex = 1)
+            11, 0x24, 0x06, 1, 1, 0, 1, 0, 0, 0, 0,
+            // CS_INTERFACE VS_FRAME_MJPEG (len = 34: 26 base + 2 discrete intervals = 30fps & 25fps)
+            34, 0x24, 0x07,
+            1, // bFrameIndex = 1
+            0, // bmCapabilities
+            0x00, 0x0F, // wWidth = 3840 (0x0F00 LE)
+            0x70, 0x08, // wHeight = 2160 (0x0870 LE)
+            0, 0, 0, 0, // minBitRate
+            0, 0, 0, 0, // maxBitRate
+            0, 0, 0, 0, // maxVideoFrameBufferSize
+            0x15, 0x16, 0x05, 0x00, // defaultFrameInterval = 333333 (30fps)
+            2, // bFrameIntervalType = 2 discrete intervals
+            0x15, 0x16, 0x05, 0x00, // 333333 -> 30 fps
+            0x40, 0x1A, 0x06, 0x00  // 400000 -> 25 fps
+        )
+        val parsed = com.streamfi.live.streaming.UsbBulkUvcClient.parseDescriptors(desc)
+        assertEquals(0x0110, parsed.bcdUvc)
+        assertEquals(1, parsed.vsInterfaceNumber)
+        assertEquals(2, parsed.modes.size)
+        assertEquals(3840, parsed.modes[0].width)
+        assertEquals(2160, parsed.modes[0].height)
+        assertEquals(30, parsed.modes[0].fps)
+        assertEquals(25, parsed.modes[1].fps)
+
+        // 2. Test BulkMjpegFrameAssembler across Android's 16,384-byte bulk read clamp
+        val assembler = com.streamfi.live.streaming.UsbBulkUvcClient.BulkMjpegFrameAssembler()
+        val chunk1 = ByteArray(16384) { 0x42 }
+        // UVC 2-byte header (02 83) + JPEG SOI (FF D8)
+        chunk1[0] = 0x02
+        chunk1[1] = 0x83.toByte()
+        chunk1[2] = 0xFF.toByte()
+        chunk1[3] = 0xD8.toByte()
+
+        // First 16 KB chunk is NOT complete yet
+        assertEquals(null, assembler.feedChunk(chunk1, chunk1.size))
+
+        // Second chunk is a short continuation ending with JPEG EOI (FF D9)
+        val chunk2 = ByteArray(512) { 0x55 }
+        chunk2[510] = 0xFF.toByte()
+        chunk2[511] = 0xD9.toByte()
+
+        val jpeg = assembler.feedChunk(chunk2, chunk2.size)
+        assertTrue("Reassembled JPEG should not be null", jpeg != null)
+        assertEquals(16382 + 512, jpeg!!.size)
+        assertEquals(0xFF.toByte(), jpeg[0])
+        assertEquals(0xD8.toByte(), jpeg[1])
+        assertEquals(0xFF.toByte(), jpeg[jpeg.size - 2])
+        assertEquals(0xD9.toByte(), jpeg[jpeg.size - 1])
+    }
 }
