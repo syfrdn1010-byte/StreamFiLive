@@ -214,7 +214,6 @@ class CustomUvcVideoSource(
             if (persistPreference) {
                 onResolutionApplied(applied)
             }
-            scheduleCameraAliveCheck(applied)
         } catch (e: Exception) {
             Log.e(TAG, "Failed switching USB resolution to ${option.label()}", e)
             _state.value = _state.value.copy(
@@ -226,8 +225,7 @@ class CustomUvcVideoSource(
 
     /**
      * Steps down to a lower-bandwidth UVC resolution (e.g. 4K -> 1080p -> 720p -> 480p)
-     * when the current resolution yields 0 FPS or causes UVCAndroid to close the camera.
-     * Returns the newly selected fallback option, or null if no safer option exists.
+     * using safe stopPreview -> setPreviewSize -> startPreview without forcing a raw reopen.
      */
     fun fallbackToLowerResolution(): UvcResolutionOption? {
         val current = _state.value
@@ -247,7 +245,6 @@ class CustomUvcVideoSource(
         } ?: lowerCandidates.firstOrNull()
 
         if (fallback == null) {
-            // Already at lowest mode: just re-attach surface & restart preview
             reattachCurrentSurface()
             runCatching { cameraHelper?.startPreview() }
             return null
@@ -256,13 +253,12 @@ class CustomUvcVideoSource(
         val helper = cameraHelper
         val dev = current.activeDevice
         if (helper != null && !helper.isCameraOpened && dev != null) {
-            // CameraInternal.setPreviewSize silently destroyed mUVCCamera; reopen cleanly at fallback size
             pendingTargetResolution = fallback
             _state.value = current.copy(
                 activeResolution = fallback,
-                statusMessage = "Auto-fallback ke ${fallback.label()}..."
+                statusMessage = "Membuka ulang di ${fallback.label()}..."
             )
-            helper.openCamera(UVCParam(fallback.rawSize, UVCCamera.UVC_QUIRK_FIX_BANDWIDTH))
+            helper.selectDevice(dev)
             return fallback
         }
 
@@ -273,20 +269,6 @@ class CustomUvcVideoSource(
     private fun cancelOpenCheck() {
         openCheckRunnable?.let { mainHandler.removeCallbacks(it) }
         openCheckRunnable = null
-    }
-
-    private fun scheduleCameraAliveCheck(attempted: UvcResolutionOption) {
-        cancelOpenCheck()
-        val runnable = Runnable {
-            val helper = cameraHelper ?: return@Runnable
-            if (!running) return@Runnable
-            if (!helper.isCameraOpened && _state.value.activeDevice != null) {
-                Log.w(TAG, "UVC camera closed after setPreviewSize(${attempted.label()}); auto-falling back")
-                fallbackToLowerResolution()
-            }
-        }
-        openCheckRunnable = runnable
-        mainHandler.postDelayed(runnable, 1400L)
     }
 
     fun getUvcControl(): UVCControl? = runCatching { cameraHelper?.uvcControl }.getOrNull()
@@ -547,21 +529,35 @@ class CustomUvcVideoSource(
                 activeDevice = device,
                 statusMessage = "Membuka sensor ${device.productName ?: "USB"}..."
             )
-            // Enable UVC_QUIRK_FIX_BANDWIDTH so DJI Osmo / Sony / HDMI capture cards negotiate USB OTG cleanly
-            cameraHelper?.openCamera(UVCParam(null, UVCCamera.UVC_QUIRK_FIX_BANDWIDTH))
+            // Use standard UVC openCamera() (quirks = 0) so DJI Osmo Pocket & composite UVC cameras open cleanly
+            val targetSize = pendingTargetResolution?.rawSize
+            if (targetSize != null) {
+                cameraHelper?.openCamera(targetSize)
+            } else {
+                cameraHelper?.openCamera()
+            }
         }
 
         override fun onCameraOpen(device: UsbDevice) {
             val helper = cameraHelper ?: return
             val options = extractSupportedOptions(helper)
             val chosen = pickBestInitialOption(options)
+            val defaultSize = runCatching { helper.previewSize }.getOrNull()
 
             try {
                 val st = surfaceTexture ?: attachedSurfaceTexture
-                if (chosen?.rawSize != null) {
+                val needsResize = chosen?.rawSize != null && (
+                    defaultSize == null ||
+                        defaultSize.width != chosen.width ||
+                        defaultSize.height != chosen.height ||
+                        defaultSize.type != chosen.formatType
+                    )
+                if (needsResize && chosen?.rawSize != null) {
                     helper.setPreviewSize(chosen.rawSize)
-                    st?.setDefaultBufferSize(chosen.width, chosen.height)
                 }
+                val effW = chosen?.width ?: defaultSize?.width ?: requestedWidth
+                val effH = chosen?.height ?: defaultSize?.height ?: requestedHeight
+                st?.setDefaultBufferSize(effW, effH)
                 st?.let {
                     attachedSurfaceTexture = it
                     helper.addSurface(it, false)
@@ -571,7 +567,7 @@ class CustomUvcVideoSource(
                 Log.e(TAG, "Error starting UVC preview", e)
             }
 
-            val currentSize = runCatching { helper.previewSize }.getOrNull()
+            val currentSize = runCatching { helper.previewSize }.getOrNull() ?: defaultSize
             val activeOpt = chosen ?: currentSize?.let {
                 UvcResolutionOption(it.width, it.height, if (it.fps > 0) it.fps else 30, it.type, it)
             }
@@ -589,9 +585,6 @@ class CustomUvcVideoSource(
                     "${device.productName ?: "USB"} • ${it.label()}"
                 } ?: "${device.productName ?: "USB Webcam"} Aktif"
             )
-            if (activeOpt != null) {
-                scheduleCameraAliveCheck(activeOpt)
-            }
             refreshHardwareControlState()
         }
 
