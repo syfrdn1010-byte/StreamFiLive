@@ -33,6 +33,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
@@ -563,7 +564,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
 
         val initialVideoSource = if (currentCameraSource == CameraSourceType.USB_UVC) uvcSource else camera2Source
         stream = MultiDestinationStream(this, initialVideoSource, microphoneSource, this).apply {
-            getGlInterface().autoHandleOrientation = (videoConfig.manualRotationOffset == 0)
+            getGlInterface().autoHandleOrientation = false
             getGlInterface().setAspectRatioMode(AspectRatioMode.Adjust)
             setFpsListener { fps -> currentFps = fps }
         }
@@ -683,6 +684,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 if (sw > 0 && sh > 0) {
                     s.getGlInterface().setPreviewResolution(sw, sh)
                 }
+                syncCameraOrientationToDisplay()
                 applyOverlaysToGl()
             }
             updateResolutionAndTransitionPills()
@@ -693,29 +695,42 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
+    private fun getCurrentDisplayRotation(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.rotation
+        } ?: if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
+            Surface.ROTATION_0
+        } else {
+            Surface.ROTATION_90
+        }
+    }
+
     private fun syncCameraOrientationToDisplay() {
         val s = stream ?: return
         if (!isStreamPrepared) return
         val gl = s.getGlInterface()
         gl.setAspectRatioMode(AspectRatioMode.Adjust)
+        gl.autoHandleOrientation = false
 
+        val displayRot = getCurrentDisplayRotation()
+        val isDisplayPortrait = displayRot == Surface.ROTATION_0 || displayRot == Surface.ROTATION_180
         val extra = videoConfig.manualRotationOffset
+
         when (currentCameraSource) {
             CameraSourceType.PHONE_BACK, CameraSourceType.PHONE_FRONT -> {
-                if (extra == 0) {
-                    gl.autoHandleOrientation = true
-                    gl.setRotation(0)
-                } else {
-                    gl.autoHandleOrientation = false
-                    gl.setRotation(extra % 360)
-                }
+                val targetRot = computePhoneCameraGlRotation(displayRot, extra)
+                gl.setIsPortrait(isDisplayPortrait)
+                gl.setCameraOrientation(targetRot)
             }
             CameraSourceType.USB_UVC,
             CameraSourceType.LOCAL_VIDEO,
             CameraSourceType.LOCAL_PHOTO,
             CameraSourceType.SCREEN_CAPTURE -> {
-                gl.autoHandleOrientation = false
-                gl.setRotation(extra % 360)
+                gl.setIsPortrait(isDisplayPortrait)
+                gl.setCameraOrientation(((extra % 360) + 360) % 360)
             }
         }
     }
@@ -2531,20 +2546,27 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                 }
 
                 val totalBps = destinations.filter { it.state == ConnectionState.LIVE }.sumOf { it.bitrateBps }
-                val bitrateStr = when {
-                    totalBps >= 1_000_000L -> String.format(Locale.US, "%.1fM", totalBps / 1_000_000.0)
-                    else -> "${totalBps / 1000L}k"
-                }
-                binding.tvTelemetry.text = "↑ $bitrateStr • ${currentFps}fps"
+                val mbps = totalBps / 1_000_000.0
+                binding.tvTelemetry.text = String.format(Locale.US, "%.2f Mbps", mbps)
+
+                val displayFps = if (currentFps > 0) currentFps else videoConfig.fps
+                binding.tvFpsStat.text = "${displayFps}fps"
 
                 val stats = telemetryMonitor.sample(
                     batteryPct = batteryPct,
                     batteryTempC = batteryTempC,
-                    activeFps = if (currentFps > 0) currentFps else videoConfig.fps,
+                    activeFps = displayFps,
                     outputPixels = videoConfig.width * videoConfig.height,
                     activeFilterCount = overlayManager.getActiveFilterCount(),
                     isPipActive = pipConfig.enabled && isPipAllowedForCurrentSource()
                 )
+                binding.tvCpuStat.text = "CPU ${stats.cpuPercent}%"
+                binding.tvCpuStat.setTextColor(loadColor(stats.cpuPercent))
+
+                val gpuPrefix = if (stats.gpuEstimated) "GPU~" else "GPU "
+                binding.tvGpuStat.text = "$gpuPrefix${stats.gpuPercent}%"
+                binding.tvGpuStat.setTextColor(loadColor(stats.gpuPercent))
+
                 val displayTemp = stats.cpuTempC ?: stats.batteryTempC
                 binding.tvTempStat.text = String.format(Locale.US, "%.0f°C", displayTemp)
                 val tempColor = when {
@@ -2582,6 +2604,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         }
     }
 
+    private fun loadColor(percent: Int): Int {
+        val res = when {
+            percent >= 85 -> R.color.accent_live
+            percent >= 65 -> R.color.accent_warning
+            else -> R.color.text_primary
+        }
+        return ContextCompat.getColor(this, res)
+    }
+
     private fun formatHms(seconds: Long): String {
         val h = seconds / 3600
         val m = (seconds % 3600) / 60
@@ -2605,7 +2636,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
             prepareEncodersAndStartPreview()
         } else if (!s.isOnPreview) {
             s.startPreview(binding.previewSurface)
+            syncCameraOrientationToDisplay()
             applyOverlaysToGl()
+        } else {
+            syncCameraOrientationToDisplay()
         }
     }
 
@@ -2613,6 +2647,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         val gl = stream?.getGlInterface() ?: return
         gl.setAspectRatioMode(AspectRatioMode.Adjust)
         gl.setPreviewResolution(width, height)
+        syncCameraOrientationToDisplay()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -2659,5 +2694,25 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
         private const val ID_SCREEN_CAPTURE = "builtin_screen_capture"
 
         private fun uvcItemId(deviceId: Int): String = "uvc_$deviceId"
+
+        /**
+         * Computes the exact RootEncoder OpenGL cameraOrientation (0 / 90 / 180 / 270)
+         * for built-in Android phone cameras (Camera2Source) from Display.getRotation()
+         * plus any user manual offset, matching RootEncoder's CameraHelper convention:
+         * - ROTATION_0   (Portrait)          -> base 0°
+         * - ROTATION_90  (Landscape-Left)    -> base 270°
+         * - ROTATION_180 (Portrait-Reverse)  -> base 180°
+         * - ROTATION_270 (Landscape-Right)   -> base 90°
+         */
+        fun computePhoneCameraGlRotation(displayRotation: Int, manualOffsetDegrees: Int = 0): Int {
+            val base = when (displayRotation) {
+                Surface.ROTATION_0 -> 0
+                Surface.ROTATION_90 -> 270
+                Surface.ROTATION_180 -> 180
+                Surface.ROTATION_270 -> 90
+                else -> 270
+            }
+            return (((base + manualOffsetDegrees) % 360) + 360) % 360
+        }
     }
 }

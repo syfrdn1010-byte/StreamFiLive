@@ -236,4 +236,17 @@ class StreamModelsTest {
         assertEquals(0f, fill.left, 0.1f)
         assertTrue("FILL_CROP should vertically center-crop beyond canvas bounds", fill.top < 0f && fill.bottom > 720f)
     }
+
+    @Test
+    fun testPhoneCameraAutoRotationMapping() {
+        // Surface.ROTATION_0=0, ROTATION_90=1, ROTATION_180=2, ROTATION_270=3
+        assertEquals(0, com.streamfi.live.ui.MainActivity.computePhoneCameraGlRotation(0, 0))
+        assertEquals(270, com.streamfi.live.ui.MainActivity.computePhoneCameraGlRotation(1, 0))
+        assertEquals(180, com.streamfi.live.ui.MainActivity.computePhoneCameraGlRotation(2, 0))
+        assertEquals(90, com.streamfi.live.ui.MainActivity.computePhoneCameraGlRotation(3, 0))
+
+        // Manual relative offset (+90° from Landscape-Left base 270° -> 0°)
+        assertEquals(0, com.streamfi.live.ui.MainActivity.computePhoneCameraGlRotation(1, 90))
+        assertEquals(90, com.streamfi.live.ui.MainActivity.computePhoneCameraGlRotation(1, 180))
+    }
 }

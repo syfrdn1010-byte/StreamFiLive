@@ -66,60 +66,94 @@
                 android:orientation="horizontal" />
         </HorizontalScrollView>
 
-        <!-- Right System Telemetry (Bitrate / FPS / Temp / Clock / USB / Battery like YoloBox Ultra) -->
+        <!-- Right System Telemetry (CPU / GPU / Mbps / FPS / Temp / USB / Clock / Battery) -->
+        <TextView
+            android:id="@+id/tvCpuStat"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="CPU 0%"
+            android:textColor="@color/text_primary"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvGpuStat"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:fontFamily="monospace"
+            android:text="GPU 0%"
+            android:textColor="@color/text_primary"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
         <TextView
             android:id="@+id/tvTelemetry"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
             android:fontFamily="monospace"
-            android:text="↑ 0 kbps • 30fps"
+            android:text="0.0 Mbps"
+            android:textColor="@color/accent_usb"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvFpsStat"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:fontFamily="monospace"
+            android:text="30fps"
             android:textColor="@color/text_secondary"
-            android:textSize="9.5sp" />
+            android:textSize="9sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvTempStat"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:fontFamily="monospace"
             android:text="32°C"
             android:textColor="@color/accent_success"
-            android:textSize="9.5sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvUsbCountBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:clickable="true"
             android:focusable="true"
             android:fontFamily="monospace"
             android:text="USB 0"
             android:textColor="@color/accent_usb"
-            android:textSize="9.5sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvSystemClock"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:fontFamily="monospace"
             android:text="17:10"
             android:textColor="@color/text_primary"
-            android:textSize="10.5sp"
+            android:textSize="9.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvBattStat"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:fontFamily="monospace"
             android:text="100%"
             android:textColor="@color/text_primary"
-            android:textSize="10sp"
+            android:textSize="9.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 

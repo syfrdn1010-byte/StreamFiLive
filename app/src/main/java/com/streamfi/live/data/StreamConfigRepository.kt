@@ -79,6 +79,16 @@ class StreamConfigRepository(context: Context) {
             )
         }.getOrDefault(StreamOrientation.LANDSCAPE)
 
+        val manualRotation = if (!prefs.getBoolean(KEY_ROTATION_AUTO_MIGRATED_V2, false)) {
+            prefs.edit()
+                .putInt(KEY_MANUAL_ROTATION, 0)
+                .putBoolean(KEY_ROTATION_AUTO_MIGRATED_V2, true)
+                .apply()
+            0
+        } else {
+            prefs.getInt(KEY_MANUAL_ROTATION, 0)
+        }
+
         return VideoEncoderConfig(
             resolutionPreset = preset,
             fps = prefs.getInt(KEY_VIDEO_FPS, 30),
@@ -86,7 +96,7 @@ class StreamConfigRepository(context: Context) {
             iFrameInterval = prefs.getInt(KEY_VIDEO_IFRAME, 2),
             codec = codec,
             orientation = orientation,
-            manualRotationOffset = prefs.getInt(KEY_MANUAL_ROTATION, 0),
+            manualRotationOffset = manualRotation,
             mirrorHorizontal = prefs.getBoolean(KEY_MIRROR_H, false),
             mirrorVertical = prefs.getBoolean(KEY_MIRROR_V, false),
             autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
@@ -406,6 +416,7 @@ class StreamConfigRepository(context: Context) {
         private const val KEY_VIDEO_CODEC = "video_codec"
         private const val KEY_VIDEO_ORIENTATION = "video_orientation"
         private const val KEY_MANUAL_ROTATION = "manual_rotation"
+        private const val KEY_ROTATION_AUTO_MIGRATED_V2 = "rotation_auto_migrated_v2"
         private const val KEY_MIRROR_H = "mirror_h"
         private const val KEY_MIRROR_V = "mirror_v"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect"
