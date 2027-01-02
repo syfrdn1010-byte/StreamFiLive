@@ -53,6 +53,8 @@ class CustomUvcVideoSource(
     private var requestedFps = 30
     private val mainHandler = Handler(Looper.getMainLooper())
     private var openCheckRunnable: Runnable? = null
+    private var delayedConnectRunnable: Runnable? = null
+    private var delayedStartPreviewRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(UvcCameraState())
     val state: StateFlow<UvcCameraState> = _state.asStateFlow()
@@ -109,7 +111,7 @@ class CustomUvcVideoSource(
     }
 
     override fun stop() {
-        cancelOpenCheck()
+        cancelPendingTimers()
         try {
             attachedSurfaceTexture?.let { cameraHelper?.removeSurface(it) }
         } catch (_: Exception) {
@@ -151,17 +153,43 @@ class CustomUvcVideoSource(
             }
         )
         if (devices.isNotEmpty() && current.activeDevice == null) {
-            selectUsbDevice(devices.first())
+            selectUsbDevice(devices.first(), applyDjiDelay = true)
         }
     }
 
-    fun selectUsbDevice(device: UsbDevice) {
+    /**
+     * Performs a full close + re-open handshake for the currently active USB camera
+     * (useful after switching a DJI Osmo to Webcam mode without unplugging the cable).
+     */
+    fun reconnectActiveDevice() {
+        val dev = _state.value.activeDevice ?: run {
+            refreshDeviceList()
+            return
+        }
+        cancelPendingTimers()
+        val helper = cameraHelper ?: return
+        runCatching { attachedSurfaceTexture?.let { helper.removeSurface(it) } }
+        runCatching { helper.stopPreview() }
+        runCatching { helper.closeCamera() }
+        _state.value = _state.value.copy(
+            isCameraOpen = false,
+            statusMessage = "Menyambung ulang ${dev.productName ?: "USB Camera"}..."
+        )
+        val runnable = Runnable {
+            if (!running) return@Runnable
+            runCatching { cameraHelper?.selectDevice(dev) }
+        }
+        delayedConnectRunnable = runnable
+        mainHandler.postDelayed(runnable, 600L)
+    }
+
+    fun selectUsbDevice(device: UsbDevice, applyDjiDelay: Boolean = false) {
         val current = _state.value
         if (current.activeDevice?.deviceId == device.deviceId && current.isCameraOpen) {
             return
         }
         try {
-            cancelOpenCheck()
+            cancelPendingTimers()
             val helper = cameraHelper
             if (current.isCameraOpen && helper != null) {
                 runCatching { attachedSurfaceTexture?.let { helper.removeSurface(it) } }
@@ -169,6 +197,12 @@ class CustomUvcVideoSource(
                 runCatching { helper.closeCamera() }
             }
             pendingTargetResolution = null
+
+            if (applyDjiDelay && isDjiOsmoDevice(device)) {
+                scheduleDelayedDjiConnect(device, DJI_CONNECT_DELAY_SECONDS)
+                return
+            }
+
             _state.value = _state.value.copy(
                 activeDevice = device,
                 isCameraOpen = false,
@@ -181,6 +215,38 @@ class CustomUvcVideoSource(
                 statusMessage = "Gagal memilih USB: ${e.message}"
             )
         }
+    }
+
+    private fun scheduleDelayedDjiConnect(device: UsbDevice, secondsRemaining: Int) {
+        if (!running) return
+        if (secondsRemaining <= 0) {
+            _state.value = _state.value.copy(
+                activeDevice = device,
+                isCameraOpen = false,
+                statusMessage = "Menghubungkan ${device.productName ?: "DJI Osmo"}..."
+            )
+            runCatching { cameraHelper?.selectDevice(device) }
+            return
+        }
+        _state.value = _state.value.copy(
+            activeDevice = device,
+            isCameraOpen = false,
+            statusMessage = "DJI Osmo terdeteksi — pilih mode Webcam (${secondsRemaining} dtk)..."
+        )
+        val runnable = Runnable {
+            scheduleDelayedDjiConnect(device, secondsRemaining - 1)
+        }
+        delayedConnectRunnable = runnable
+        mainHandler.postDelayed(runnable, 1000L)
+    }
+
+    private fun cancelPendingTimers() {
+        openCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        openCheckRunnable = null
+        delayedConnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        delayedConnectRunnable = null
+        delayedStartPreviewRunnable?.let { mainHandler.removeCallbacks(it) }
+        delayedStartPreviewRunnable = null
     }
 
     /**
@@ -264,11 +330,6 @@ class CustomUvcVideoSource(
 
         selectInputResolution(fallback, persistPreference = false)
         return fallback
-    }
-
-    private fun cancelOpenCheck() {
-        openCheckRunnable?.let { mainHandler.removeCallbacks(it) }
-        openCheckRunnable = null
     }
 
     fun getUvcControl(): UVCControl? = runCatching { cameraHelper?.uvcControl }.getOrNull()
@@ -513,6 +574,11 @@ class CustomUvcVideoSource(
             if (alreadyStreamingAnother) {
                 // Keep current active UVC on main canvas; just add newly attached UVC to switcher list
                 _state.value = current.copy(connectedDevices = devices)
+            } else if (isDjiOsmoDevice(device)) {
+                // DJI Osmo needs ~2-4 seconds for user to choose Webcam mode & finish firmware init
+                _state.value = current.copy(connectedDevices = devices)
+                cancelPendingTimers()
+                scheduleDelayedDjiConnect(device, DJI_CONNECT_DELAY_SECONDS)
             } else {
                 _state.value = current.copy(
                     connectedDevices = devices,
@@ -544,27 +610,38 @@ class CustomUvcVideoSource(
             val chosen = pickBestInitialOption(options)
             val defaultSize = runCatching { helper.previewSize }.getOrNull()
 
-            try {
-                val st = surfaceTexture ?: attachedSurfaceTexture
-                val needsResize = chosen?.rawSize != null && (
-                    defaultSize == null ||
-                        defaultSize.width != chosen.width ||
-                        defaultSize.height != chosen.height ||
-                        defaultSize.type != chosen.formatType
-                    )
-                if (needsResize && chosen?.rawSize != null) {
-                    helper.setPreviewSize(chosen.rawSize)
+            val startPreviewAction = Runnable {
+                if (!running) return@Runnable
+                try {
+                    val st = surfaceTexture ?: attachedSurfaceTexture
+                    val needsResize = chosen?.rawSize != null && (
+                        defaultSize == null ||
+                            defaultSize.width != chosen.width ||
+                            defaultSize.height != chosen.height ||
+                            defaultSize.type != chosen.formatType
+                        )
+                    if (needsResize && chosen?.rawSize != null) {
+                        helper.setPreviewSize(chosen.rawSize)
+                    }
+                    val effW = chosen?.width ?: defaultSize?.width ?: requestedWidth
+                    val effH = chosen?.height ?: defaultSize?.height ?: requestedHeight
+                    st?.setDefaultBufferSize(effW, effH)
+                    st?.let {
+                        attachedSurfaceTexture = it
+                        helper.addSurface(it, false)
+                    }
+                    helper.startPreview()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error starting UVC preview", e)
                 }
-                val effW = chosen?.width ?: defaultSize?.width ?: requestedWidth
-                val effH = chosen?.height ?: defaultSize?.height ?: requestedHeight
-                st?.setDefaultBufferSize(effW, effH)
-                st?.let {
-                    attachedSurfaceTexture = it
-                    helper.addSurface(it, false)
-                }
-                helper.startPreview()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error starting UVC preview", e)
+            }
+
+            if (isDjiOsmoDevice(device)) {
+                delayedStartPreviewRunnable?.let { mainHandler.removeCallbacks(it) }
+                delayedStartPreviewRunnable = startPreviewAction
+                mainHandler.postDelayed(startPreviewAction, 600L)
+            } else {
+                startPreviewAction.run()
             }
 
             val currentSize = runCatching { helper.previewSize }.getOrNull() ?: defaultSize
@@ -618,6 +695,7 @@ class CustomUvcVideoSource(
                 return
             }
 
+            cancelPendingTimers()
             _state.value = current.copy(
                 connectedDevices = devices,
                 activeDevice = null,
@@ -646,6 +724,20 @@ class CustomUvcVideoSource(
 
     companion object {
         private const val TAG = "CustomUvcVideoSource"
+        private const val DJI_VENDOR_ID = 0x2CA3
+        private const val DJI_CONNECT_DELAY_SECONDS = 4
+
+        /**
+         * Returns true if the USB device is a DJI Osmo (Pocket / Action) camera that needs
+         * a short startup delay while the user selects Webcam mode on the camera screen.
+         */
+        fun isDjiOsmoDevice(device: UsbDevice): Boolean {
+            if (device.vendorId == DJI_VENDOR_ID) return true
+            val prod = device.productName.orEmpty().lowercase()
+            val mfg = device.manufacturerName.orEmpty().lowercase()
+            return prod.contains("osmo") || prod.contains("dji") || prod.contains("pocket") ||
+                mfg.contains("dji")
+        }
 
         /**
          * Returns true if the USB device exposes a standard USB Video Class (UVC) interface
