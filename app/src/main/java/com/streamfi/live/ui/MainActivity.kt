@@ -977,6 +977,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback,
                     if (currentCameraSource != CameraSourceType.USB_UVC) {
                         switchCameraSource(CameraSourceType.USB_UVC)
                     } else if (::uvcSource.isInitialized) {
+                        if (uvcSource.state.value.isCameraOpen) {
+                            uvcSource.reattachCurrentSurface()
+                        }
                         uvcSource.refreshDeviceList()
                     }
                 }
